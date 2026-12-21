@@ -427,7 +427,7 @@ static int scan_and_recover(hdd_nor_t *hn)
     uint32_t max_seq = 0, up_seq = 0, commit_seq = 0, max_addr = 0;
     int last_used[HDD_NOR_REC_SECTORS] = {-1, -1};
     bool any = false;
-    uint8_t max_rec[HDD_NOR_REC_SIZE];
+    uint8_t max_rec[HDD_NOR_REC_SIZE] = {0}; /* only read when any is set; zeroed for gcc 13 -Wmaybe-uninitialized */
     hn->upload_incomplete = false;
     hn->slot_next = 0;
     for (uint32_t s = 0; s < HDD_NOR_REC_SECTORS; s++) {
