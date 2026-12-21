@@ -1,0 +1,109 @@
+# RP2AT-UART: every push to main and every pull request runs the host tests and builds the release files (target
+# dist, as a workflow artifact). A version tag v* builds them with the target release (clean tree, tag on HEAD) and
+# attaches them to a draft release; the author checks the draft and publishes it by hand.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PICO_SDK_VERSION: "2.3.1"
+  ARM_TOOLCHAIN: arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi
+  ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz
+  ARM_TOOLCHAIN_SHA256: 597893282ac8c6ab1a4073977f2362990184599643b4c5ee34870a8215783a16
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Install Ninja
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+
+      - name: Arm GNU Toolchain
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/arm.tar.xz" "$ARM_TOOLCHAIN_URL"
+          echo "$ARM_TOOLCHAIN_SHA256  $RUNNER_TEMP/arm.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/arm.tar.xz" -C "$RUNNER_TEMP"
+          echo "PICO_TOOLCHAIN_PATH=$RUNNER_TEMP/$ARM_TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$ARM_TOOLCHAIN/bin" >> "$GITHUB_PATH"
+
+      - name: Pico SDK
+        run: |
+          git clone -q --depth 1 --branch "$PICO_SDK_VERSION" https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update -q --init --depth 1
+          echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
+
+      - name: FreeDOS and GW-BASIC (SHA-256 checked)
+        run: |
+          python3 tools/fetch_third_party.py
+          python3 tools/fetch_third_party.py --sources
+
+      - name: Host tests
+        run: |
+          cmake --preset host
+          cmake --build build-host
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Release files
+        run: |
+          cmake --preset release
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            cmake --build build-release --target release
+          else
+            cmake --build build-release --target dist
+          fi
+          cat build-release/dist/SHA256SUMS.txt
+
+      - name: Keep the release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp2at-uart-dist
+          path: build-release/dist/
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the release files
+        uses: actions/download-artifact@v4
+        with:
+          name: rp2at-uart-dist
+          path: dist
+      - name: Attach them to the draft release of the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if [ ! -f "dist/rp2at-uart-$version.uf2" ]; then
+            echo "dist/rp2at-uart-$version.uf2 is missing: does the tag match RP2ATU_PROJECT_VERSION?"
+            exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag --title "RP2AT-UART $version" \
+              --notes "Download rp2at-uart-$version.uf2 (hold BOOT, plug in, copy it to RPI-RP2). The -hwcheck file is the hardware check firmware. The .uf2 contains FreeDOS (GPL-2) and GW-BASIC (MIT); their sources and all licence texts are in the sources-and-licences archive. See README.md."
+          fi
