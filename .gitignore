@@ -1,0 +1,16 @@
+# build directories (presets default, host, release) and IDE build folders
+/build*/
+# release files (tools/mkrelease.py; the build targets write them to <build dir>/dist/)
+/dist/
+cmake-build-*/
+# downloaded FreeDOS / GW-BASIC files (tools/fetch_third_party.py)
+/third_party/
+# disk and NOR images are build products, never committed
+*.img
+*.nor
+__pycache__/
+*.pyc
+# local presets with machine-specific paths
+/CMakeUserPresets.json
+.idea/
+.vscode/

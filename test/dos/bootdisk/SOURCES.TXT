@@ -1,0 +1,46 @@
+Sources of the programs on this floppy
+======================================
+
+FreeDOS 1.4 (KERNEL.SYS, COMMAND.COM, BIN\*.*)
+  Taken unchanged from the FreeDOS 1.4 floppy edition (boot disk and the
+  install disks' package archive); only the kernel's built-in CONFIG
+  block is changed: SKIPCONFIGSECONDS = FFh (no F5/F8 boot prompt).
+  Changed 2026-12-20 by RP2AT-UART; details in the release archive.
+  Download: https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip
+  SHA-256 of that ZIP:
+    45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a
+  Licence: GNU General Public License, version 2 (LICENSE\COPYING).
+
+  Included components and where their source code is published
+  (package archives of the FreeDOS 1.4 repository, the versions whose
+  binaries match this floppy,
+  https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.4/base/):
+  kernel (KERNEL.SYS, BIN\SYS.COM)  package base/kernel/20250409.9/kernel.zip,
+                                    source https://github.com/FDOS/kernel
+  FreeCOM (COMMAND.COM)             package base/freecom.zip,
+                                    source https://github.com/FDOS/freecom
+  FORMAT (BIN\FORMAT.EXE)           package base/format/20250409.9/format.zip
+  FDISK (BIN\FDISK.EXE, FDISK.INI)  package base/fdisk/20250316.0/fdisk.zip
+  MEM (BIN\MEM.EXE)                 package base/mem.zip
+  EDIT (BIN\EDIT.EXE)               package base/edit.zip
+  CHKDSK (BIN\CHKDSK.EXE)           package base/chkdsk/20250316.0/chkdsk.zip
+  The corresponding source code of these components is provided as an
+  archive next to each release of this firmware (the release file
+  rp2at-uart-<version>-sources-and-licences.zip, which holds the
+  package archives above unchanged).
+
+GW-BASIC (BASIC\GWBASIC.EXE)
+  The GW-BASIC build of TK Chia, release 20261005, file
+  DEVEL\GWBASIC\GWBASICA.EXE of the ZIP (the variant with the TIMER
+  function), stored here under the name GWBASIC.EXE:
+  https://codeberg.org/tkchia/GW-BASIC/releases/download/20261005/GWB26A05.ZIP
+  SHA-256 of that ZIP:
+    077e4b36c079fecbd127cc85a01ce6b4d6ad9e8546c7e6a6d43e5c3a37243d6b
+  Source code: https://codeberg.org/tkchia/GW-BASIC (based on Microsoft's
+  GW-BASIC source release, https://github.com/microsoft/GW-BASIC).
+  Licence: MIT, Copyright (c) Microsoft Corporation; (C) Copyright
+  D. Spinellis, S. Gros, T.K. Chia 2020--2022 (LICENSE\GWBASIC.TXT).
+
+RP2AT-UART's own files (FDCONFIG.SYS, AUTOEXEC.BAT, GWBASIC.BAT,
+README.TXT, this file, BASIC\*.BAS) belong to the RP2AT-UART project and
+are under the MIT licence (LICENSE\RP2ATU.TXT).

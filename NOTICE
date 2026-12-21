@@ -1,0 +1,24 @@
+RP2AT-UART - licence notice
+Copyright (c) 2026 Mario Latzig
+
+The project's own files - the firmware and host sources (src/, include/, test/), the tools (tools/), the build
+files, the documents, the design files of the author's board (hardware/), the DOS test programs (test/dos/*.S) and
+the files of the boot floppy (test/dos/bootdisk/, including the BASIC programs HELLO and KLOTZ in test/dos/basic/) -
+are licensed under the MIT licence in LICENSE.
+
+Exceptions, each under its own licence (details in THIRD_PARTY_NOTICES.md):
+- lib/unity/ (Unity test framework, MIT, ThrowTheSwitch.org) and src/hw/usb_desc.c (MIT, Raspberry Pi and
+  Damien P. George; in every firmware, its notice is also in the release archive as
+  licences/usb-descriptors-MIT.txt) keep their own copyright notices.
+- tools/data/font_cp437_8x8.c is adapted from The Ultimate Oldschool PC Font Pack by VileR and is shared under
+  CC BY-SA 4.0 (tools/fonts/LICENSE-oldschool-pc-fonts.txt); it is embedded in the BIOS ROM of the firmware.
+- pico_sdk_import.cmake (copied unchanged from the Raspberry Pi Pico SDK) is under the BSD 3-Clause licence
+  stated in its header.
+- hardware/*.sch and hardware/*.brd embed the parts U$1/U$2 from the SparkFun-DigitalIC EAGLE library
+  (SparkFun Electronics); these library parts stay under CC BY-SA 4.0.
+- The EAGLE library ch340g embedded in hardware/*.sch and hardware/*.brd (symbol and package of U$3) is a third-party
+  library of unknown origin and is not covered by the MIT licence.
+- test/dos/bootdisk/GWBASIC.TXT is the MIT licence text of GW-BASIC (Microsoft; TK Chia's build).
+- tools/licences/COPYING.NEWLIB is newlib's licence collection (C library of the toolchain, in every firmware).
+- Firmware images built with the boot floppy contain FreeDOS (GNU GPL version 2) and GW-BASIC (MIT); FreeDOS and
+  GW-BASIC are not part of this repository.

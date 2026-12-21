@@ -1,0 +1,35 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Pico",
+      "description": "Firmware (rp2atu, rp2atu_test, bench) in build/. Pico SDK from PICO_SDK_PATH (environment or cache), arm-none-eabi-gcc from PICO_TOOLCHAIN_PATH or PATH. Debug is the tested configuration: SDK code -Og, the emulator core -O3 and the QPI paths -O2 are set in CMakeLists.txt.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "host",
+      "displayName": "Host",
+      "description": "Unit tests, host runner and ctests in build-host/ with the host gcc from PATH (Windows: w64devkit / MinGW-w64; Linux: gcc and binutils with i386 support).",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-host",
+      "cacheVariables": {
+        "RP2ATU_HOST": "ON",
+        "CMAKE_C_COMPILER": "gcc"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release files",
+      "description": "Like default, in build-release/: the firmware files of a release.",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-release"
+    }
+  ]
+}

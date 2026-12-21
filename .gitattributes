@@ -1,0 +1,9 @@
+# every text file is stored and checked out with LF (the DOS texts too: tools/mkbootdisk.py writes CR LF onto the floppy)
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+# EAGLE 6.5 XML design files (hardware/): LF as saved by EAGLE, stored unchanged
+*.sch text eol=lf
+*.brd text eol=lf
