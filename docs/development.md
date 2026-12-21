@@ -125,12 +125,22 @@ it checks: every package archive has the SHA-256 that `fetch_third_party.py` pin
 byte for byte the file of its package (`KERNEL.SYS` after the CONFIG patch); every other file on the floppy is one of
 the project's own files or the pinned GW-BASIC; the boot floppy is inside `rp2atu.uf2`; both `.uf2` files are RP2040
 UF2 files. The archive is reproducible (entries sorted, one fixed time stamp, fixed attributes): the same inputs give
-the same bytes. Its unit test is the ctest `mkrelease_py` (fake inputs, no download). The firmware images carry the
-version and the build ID (build date, no time of day) but no build-machine paths, so the same tree built on the same
-day gives byte-identical `.uf2` files and therefore the same `SHA256SUMS.txt`.
+the same bytes with the same Python (another zlib version compresses differently: same content, other bytes). Its unit
+test is the ctest `mkrelease_py` (fake inputs, no download). The firmware images carry the version and the build ID
+(build date, no time of day) but no build-machine paths, so the same tree built on the same day with the same
+toolchain gives byte-identical `.uf2` files.
 
 Upload the four files to a release draft (e.g. `gh release create v1.0.0 --draft build-release/dist/*`) and keep the
 source archive attached as long as the `.uf2` files are offered.
+
+### GitHub Actions
+
+`.github/workflows/build.yml` runs on every push to `main`, on pull requests and by hand: on `ubuntu-24.04` it fetches
+the Arm GNU Toolchain 15.2.Rel1 (SHA-256 checked), Pico SDK 2.3.1 and the third-party files (`fetch_third_party.py`,
+also `--sources`), runs the host build with all ctests and builds the target `dist`; the files are kept as the
+workflow artifact `rp2at-uart-dist` (for testing, not for publishing). A pushed version tag `v*` builds the target
+`release` instead and attaches the files to a draft release of that tag (created if missing); check the draft - ideally
+flash its `.uf2` on a board - and publish it by hand. v1.0.0 itself was built locally as described above.
 
 ## Wiring diagrams
 
