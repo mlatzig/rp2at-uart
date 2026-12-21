@@ -4,6 +4,8 @@
 # ru_ns_pio_read (interrupt-off budget 16 us). Usage:
 #   cmake -DOBJDUMP=<arm-none-eabi-objdump> -DELF=<bench.elf> [-DFUNCS=<fn,fn,...>] -P qpi_guard.cmake
 # FUNCS (comma-separated) overrides the checked functions (rp2at-uart U1: the machine firmware has no NOR read).
+cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
+
 execute_process(COMMAND ${OBJDUMP} -d --no-show-raw-insn ${ELF} OUTPUT_VARIABLE dis RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "qpi_guard: objdump failed (${rc})")

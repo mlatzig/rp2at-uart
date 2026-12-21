@@ -4,6 +4,8 @@
 # Cases: untracked file -> refused ("has changes"), committed without tag -> refused ("has no tag"), tagged -> runs
 # the stub, CHECK_GIT=OFF on a changed tree -> runs the stub.
 
+cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
+
 foreach(var GIT WORK SCRIPT)
     if(NOT ${var})
         message(FATAL_ERROR "test_release_git.cmake: -D${var}=... is missing")

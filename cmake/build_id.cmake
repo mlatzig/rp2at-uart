@@ -5,6 +5,8 @@
 #
 # Usage: cmake -DOUT=<path/to/build_id.h> -P build_id.cmake
 
+cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
+
 if(NOT DEFINED OUT)
     message(FATAL_ERROR "build_id.cmake: OUT not set")
 endif()

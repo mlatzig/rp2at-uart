@@ -8,6 +8,8 @@
 # The files themselves come from tools/mkrelease.py (the firmware rp2atu.uf2 and bench.uf2 of BIN, the boot floppy
 # BIN/bootdisk.img, the archive with the FreeDOS sources and the licence texts, SHA256SUMS.txt).
 
+cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
+
 foreach(var SRC BIN VERSION PYTHON SDK SOURCES OUT CHECK_GIT)
     if(NOT DEFINED ${var} OR "${${var}}" STREQUAL "")
         message(FATAL_ERROR "release.cmake: -D${var}=... is missing")

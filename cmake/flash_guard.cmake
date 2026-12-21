@@ -9,6 +9,8 @@
 # On failure the .uf2/.bin/.hex next to the ELF are deleted, so no flashable file of a too-big image (or a
 # stale one of an earlier build) is left for a manual picotool load / drag-and-drop; CMakeLists.txt also runs the guard
 # before pico_add_extra_outputs.
+cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
+
 set(XIP_BASE 0x10000000)
 file(READ "${LAYOUT_H}" layout)
 foreach(name RP2ATU_FLASH_SIZE RP2ATU_FLASH_B_BASE RP2ATU_FLASH_B_SIZE RP2ATU_FLASH_SETTINGS_BASE)
