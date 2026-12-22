@@ -18,7 +18,7 @@
  * Fatal hardware error: ru_led_fatal(kind) blinks `kind` red pulses (RU_LED_PULSE_MS on / off), then RU_LED_PAUSE_MS
  * dark, again and again, replacing all other states until ru_led_fatal(RU_LED_FATAL_NONE). Codes: 1 PSRAM, 2 NOR,
  * 3 Pico flash/XIP, 4 other start-up failure. Warning: ru_led_alert(kind) does the same in orange, below the file
- * states: 1 USB not enumerated, 2 UART error, 3 QSPI fallback (safe speed). The port calls ru_led_tick(now_ms) from
+ * states: 1 USB not enumerated, 2 UART error (3 is unused and stays unassigned). The port calls ru_led_tick(now_ms) from
  * its main loop (never blocking).
  *
  * The port hook (ws2812_led_hook, installed with ru_led_bind) is called only when the shown state changes. Without a
@@ -52,9 +52,8 @@ typedef enum {
 typedef enum {
     RU_LED_ALERT_NONE = 0,
     RU_LED_ALERT_USB = 1,    /* USB not enumerated 5 s after the start */
-    RU_LED_ALERT_UART = 2,   /* UART error (reserved, from U1) */
-    RU_LED_ALERT_QSPI = 3,   /* QSPI fallback: the PSRAM failed its start-up test at normal speed and runs at safe
-                              * speed (U2, rp2atu/qspi_level.h) */
+    RU_LED_ALERT_UART = 2,   /* UART error (reserved) */
+    /* 3: unused (an old warning code; not reassigned) */
     RU_LED_ALERT_MAX = 9
 } ru_led_alert_t;
 

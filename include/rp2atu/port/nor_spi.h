@@ -1,48 +1,57 @@
 #ifndef RP2ATU_PORT_NOR_SPI_H
 #define RP2ATU_PORT_NOR_SPI_H
 
-/* NOR (W25Q128 on U$2) on the shared QSPI bus: CS2 GP7 by
- * software, SCK GP2 + SIO0-3 GP3-6 shared with the PSRAM (qspi_bus.h). Two transaction buses for the core driver
- * (rp2atu/nordrv/nor_dev.h):
- *   PIO: the PSRAM's program generator (rp2atu/psram/psram_prog.h) in its 1-bit side-set layout (SCK only) at period N
- *        and sample slot d, transactions encoded by ru_nd_encode; read transactions run from RAM with interrupts off
- *        (an RX FIFO left full would stretch a clock with the sample possibly after the chip's next edge).
- *   bit-banged: the same encoded transactions clocked by GPIO at about 1 MHz (ID check, diagnosis). */
+/* NOR (W25Q128 class) on the shared 1-bit SPI bus (spi_bus.h): CS2 GP7 by software, SCK GP2, DI GP3 (MOSI), DO GP4
+ * (MISO). Two transaction buses for the core driver (rp2atu/nordrv/nor_dev.h), both 1-bit SPI with the driver's byte
+ * transactions (header + out data, or header + in data):
+ *   PIO: ru_bus_xfer at the bus timing; every transaction runs with interrupts off (ru_bus_xfer), so each kind has a
+ *        budget: a read at most RU_NS_IRQ_BUDGET_US (the driver chunks reads by read_clocks_max = ru_ns_read_clocks_max),
+ *        a write (header + at most one 256-byte page) at most RU_NS_WRITE_BUDGET_US. A transaction beyond its budget at
+ *        the bus timing now loaded is refused (never sent).
+ *   bit-banged: the same transactions clocked by GPIO at about 1 MHz (start-up read check, diagnosis).
+ * Nothing in this port writes a status register; the driver never sends such a command. */
 
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "rp2atu/nor_policy.h"
 #include "rp2atu/nordrv/nor_dev.h"
+#include "rp2atu/port/spi_bus.h"
 
-#define RU_NS_PIN_CS2 7u
-
-/* PIO timing (sys clocks): write period (command, address, write data), read period N, sample slot d (psram_prog.h),
- * synchronisers bypassed. The working point has write = read period; the margin sweep reads at other periods with the
- * header at the working write period. false = not buildable (old timing kept). Takes effect at once (reloaded if the
- * NOR owns the bus). */
-bool ru_ns_set_timing(unsigned wr_period, unsigned period, unsigned sample, bool sync_bypass);
-void ru_ns_get_timing(unsigned *period, unsigned *sample, bool *sync_bypass, unsigned *prog_len);
-unsigned ru_ns_get_wr_period(void);
-
-/* Interrupt-off budget of one read transaction: a read runs with interrupts off from CS low to
- * CS high. ru_ns_read_clocks_max = the SCK clocks (header + dummy + data) per read transaction that keep it within
- * RU_NS_IRQ_BUDGET_US at the current clock and timing, after RU_NS_IRQ_OVERHEAD_NS for entry, FIFO latency and exit;
- * the driver's read_clocks_max (nor_dev.h). */
+/* Interrupt-off budget of one read transaction (header + data, from CS low to CS high) and the part of it taken by
+ * entry, FIFO latency and exit besides RU_SPI_XFER_OVERHEAD_CLOCKS: at 252 MHz and N 5 this leaves 83 data bytes per
+ * read. */
 #define RU_NS_IRQ_BUDGET_US 16u
 #define RU_NS_IRQ_OVERHEAD_NS 1500u
+/* Interrupt-off budget of one write transaction: command, 3 address bytes and a whole 256-byte page in one transaction
+ * (the chip programs the page once) - about 42 us at the bus timing of both operating points (50 MHz). Long enough for
+ * core 0's interrupt latency (core 1 runs the terminal and USB and is not affected); the UART receive FIFO is drained
+ * by core 1. */
+#define RU_NS_WRITE_BUDGET_US 48u
+/* SCK clocks (header + dummy + data) of a read transaction within RU_NS_IRQ_BUDGET_US at the current clock and bus
+ * timing - the driver's read_clocks_max (0 = no bus program). */
 uint32_t ru_ns_read_clocks_max(void);
-/* the longest interrupt-off window of a read since the last reset of the value (us, timer; 0..1 us resolution) */
-extern uint32_t ru_ns_irq_us_max;
+/* bytes (header + data) of a write transaction within RU_NS_WRITE_BUDGET_US at the current timing (0 = no program) */
+uint32_t ru_ns_write_bytes_max(void);
+/* the longest interrupt-off window of a read / a write since the last reset of the value (us, 0..1 us resolution) and
+ * the same in SysTick clocks (meaningful only while SysTick runs at the system clock, bench) */
+extern uint32_t ru_ns_irq_us_max, ru_ns_wirq_us_max;
+extern uint32_t ru_ns_rd_cycles_max, ru_ns_wr_cycles_max;
+/* transactions over the PIO bus, transactions refused for their budget */
+extern uint32_t ru_ns_xfers, ru_ns_over_budget;
 
 /* The two buses for ru_nd_attach. */
 ru_nd_bus_t ru_ns_bus_pio(void);
 ru_nd_bus_t ru_ns_bus_bb(void);
+/* ru_nd_attach with the PIO bus and read_clocks_max set at once (the interrupt-off budget holds from the first read,
+ * also for ru_nd_read_sfdp before ru_nd_init). Call ru_ns_budget again after every bus timing change. */
+void ru_ns_attach(ru_nd_dev_t *d);
+void ru_ns_budget(ru_nd_dev_t *d);
 
-/* Shared bus: called by ru_bus_take only. */
-void ru_ns_park(void);
-void ru_ns_unpark(void);
-
-/* statistics of the PIO bus: transactions, read transactions whose state machine stalled on a full RX FIFO */
-extern uint32_t ru_ns_xfers, ru_ns_rx_stalls;
+/* The read-path check of the start-up (needs an initialised driver d): (1) the SFDP signature (5Ah) over the PIO bus,
+ * (2) the head sector (4 KB) read twice over the PIO bus, both reads equal to a bit-banged read of the same bytes. The
+ * result for the NOR policy (rp2atu/nor_policy.h): RU_NOR_READ_SFDP or RU_NOR_READ_COMPARE_OK when (2) passed (and (1)
+ * found the signature), else RU_NOR_READ_COMPARE_BAD. Read only; about 35 ms. */
+ru_nor_read_t ru_ns_read_check(ru_nd_dev_t *d);
 
 #endif

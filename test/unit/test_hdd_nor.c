@@ -1756,10 +1756,68 @@ static void test_layout_edge_cases(void)
     TEST_ASSERT_EQUAL_UINT8(HDD_NOR_UNSUPPORTED, hn.state);
 }
 
+/* The bench's write tests may only touch sectors behind C: - the boundary per chip size */
+static void test_sectors_behind_c(void)
+{
+    TEST_ASSERT_EQUAL_UINT32(4049u, hdd_nor_first_sector_behind(0x18u));
+    TEST_ASSERT_EQUAL_UINT32(2033u, hdd_nor_first_sector_behind(0x17u));
+    TEST_ASSERT_EQUAL_UINT32(977u, hdd_nor_first_sector_behind(0x16u));
+    TEST_ASSERT_EQUAL_UINT32(0u, hdd_nor_first_sector_behind(0x19u));
+    /* 16 MB: C: ends at FD0FFFh (32256 DOS sectors from 11000h) */
+    TEST_ASSERT_EQUAL_UINT32(0xFD1000u, 4049u * HDD_NOR_SECTOR);
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x18u, 0u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x18u, 17u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x18u, 3840u)); /* last 1 MB, still C: */
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x18u, 4048u));
+    TEST_ASSERT_TRUE(hdd_nor_sector_behind(0x18u, 4049u));
+    TEST_ASSERT_TRUE(hdd_nor_sector_behind(0x18u, 4095u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x18u, 4096u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x17u, 2032u));
+    TEST_ASSERT_TRUE(hdd_nor_sector_behind(0x17u, 2033u));
+    TEST_ASSERT_TRUE(hdd_nor_sector_behind(0x17u, 2047u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x17u, 2048u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x16u, 976u));
+    TEST_ASSERT_TRUE(hdd_nor_sector_behind(0x16u, 977u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x16u, 1024u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x00u, 4095u));
+    TEST_ASSERT_FALSE(hdd_nor_sector_behind(0x19u, 8000u));
+    /* every DOS sector of C: lies below the boundary */
+    hdd_nor_geom_t g;
+    for (uint8_t code = 0x16u; code <= 0x18u; code++) {
+        TEST_ASSERT_TRUE(hdd_nor_geometry(code, &g));
+        const uint32_t last = g.data_base + g.sectors * HDD_NOR_DOS_SECTOR - 1u;
+        TEST_ASSERT_FALSE(hdd_nor_sector_behind(code, last / HDD_NOR_SECTOR));
+        TEST_ASSERT_EQUAL_UINT32(last / HDD_NOR_SECTOR + 1u, hdd_nor_first_sector_behind(code));
+    }
+}
+
+/* The bench's multi-sector write tests (n etest, n async 64): the whole range must lie behind C: */
+static void test_range_behind_c(void)
+{
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 4049u, 0u));
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x18u, 4049u, 1u));
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x18u, 4049u, 47u)); /* every sector behind C: on 16 MB */
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 4049u, 48u)); /* one past the chip */
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 4048u, 2u));  /* starts in C: */
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 3840u, 64u)); /* the old "last 1 MB" area */
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x18u, 4064u, 16u));  /* the two whole 64 KB blocks behind C: */
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x18u, 4080u, 16u));
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 4048u, 16u));
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x17u, 2032u, 16u)); /* 8 MB: no whole block behind C: */
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x17u, 2033u, 15u));
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x16u, 992u, 16u));
+    TEST_ASSERT_TRUE(hdd_nor_range_behind(0x16u, 1008u, 16u));
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x16u, 1009u, 16u));
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x18u, 4090u, 0xFFFFFFFFu)); /* no wrap-around */
+    TEST_ASSERT_FALSE(hdd_nor_range_behind(0x19u, 8000u, 1u));
+}
+
 void run_hdd_nor_tests(void)
 {
     UnitySetTestFile(__FILE__);
     RUN_TEST(test_geometry_table);
+    RUN_TEST(test_sectors_behind_c);
+    RUN_TEST(test_range_behind_c);
     RUN_TEST(test_open_unsupported);
     RUN_TEST(test_blank_and_foreign_read_zero_without_writing);
     RUN_TEST(test_first_write_formats);

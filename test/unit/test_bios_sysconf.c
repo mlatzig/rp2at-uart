@@ -1,6 +1,4 @@
-/* U2 task 3: CGA card, own rows (QSPI, PSRAM clock, NOR from
- * the board info), no C:/stick/serial/clock/keyboard rows.
- * test/unit/test_bios_sysconf.c - the box "System Configuration" before the boot (bios.h "System Configuration",
+/* test/unit/test_bios_sysconf.c - the box "System Configuration" before the boot (bios.h "System Configuration",
  * src/core/bios_sysconf.c), on the real CPU core in a test machine (AT, CGA text card, 1 MB extended memory). A: is an
  * optional 1.44M RAM image whose boot sector is "JMP $" (the screen then stays as INT 19h left it). The screen is read
  * from the card's VRAM. */
@@ -114,21 +112,14 @@ static void power_on(const bios_platform_t *plat, const settings_t *s, uint32_t 
     run_ms(1000);
 }
 
-/* a board info: level, fallback, PSRAM SCK in kHz, NOR JEDEC ID */
-static ru_board_info_t board(ru_qspi_level_t level, bool fallback, uint32_t sck_khz, uint8_t j0, uint8_t j1, uint8_t j2)
+/* a board info: bus SCK in kHz, NOR JEDEC ID */
+static ru_board_info_t board(uint32_t sck_khz, uint8_t j0, uint8_t j1, uint8_t j2)
 {
     ru_board_info_t bi;
     ru_board_info_clear(&bi);
-    bi.qspi_level = level;
-    bi.qspi_fallback = fallback;
-    bi.psram_sck_khz = sck_khz;
-    bi.nor_sck_khz = 31500u;
+    bi.bus_sck_khz = sck_khz;
     const uint8_t id[3] = {j0, j1, j2};
     ru_board_info_set_nor(&bi, id);
-    if (bi.nor_supported && bi.nor_mode == RU_ND_MODE_QUAD) { /* fake: the QPI attempt succeeded */
-        bi.nor_qpi_ok = true;
-        bi.nor_mode = RU_ND_MODE_QPI;
-    }
     return bi;
 }
 
@@ -145,7 +136,7 @@ static void test_box_defaults_no_platform(void)
     TEST_ASSERT_EQUAL_HEX8(0xCCu, char_at(2u, 2u));
     TEST_ASSERT_EQUAL_HEX8(0xD1u, char_at(2u, 39u));
     TEST_ASSERT_EQUAL_HEX8(0xB9u, char_at(2u, 77u));
-    for (unsigned row = 3u; row <= 8u; row++) { /* U5 task 3: 6 rows (Floppy B:) */
+    for (unsigned row = 3u; row <= 8u; row++) { /* 6 rows on the left, 5 on the right: the height stays */
         TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(row, 2u));
         TEST_ASSERT_EQUAL_HEX8(0xB3u, char_at(row, 39u));
         TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(row, 77u));
@@ -172,13 +163,14 @@ static void test_box_defaults_no_platform(void)
     TEST_ASSERT_TRUE(row_has(4u, "Base Memory   : 640 KB"));
     TEST_ASSERT_TRUE(row_has(4u, "Boot Order    : C:, A: (no C:)")); /* the default since U3 task 4 */
     TEST_ASSERT_TRUE(row_has(5u, "Ext. Memory   : 1024 KB")); /* the test machine has 1 MB */
-    TEST_ASSERT_TRUE(row_has(5u, "QSPI Speed    : -"));
+    TEST_ASSERT_TRUE(row_has(5u, "PSRAM         : -"));
     TEST_ASSERT_TRUE(row_has(6u, "Display       : CGA (text only)"));
-    TEST_ASSERT_TRUE(row_has(6u, "PSRAM Clock   : -"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : -"));
     TEST_ASSERT_TRUE(row_has(7u, "Floppy A:     : None"));
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : -"));
-    TEST_ASSERT_TRUE(row_has(8u, "Floppy B:     : None")); /* U5 task 3: no B: */
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : None"));  /* U6a task 2: the right column ends with RTC */
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : None")); /* the right column ends with RTC */
+    TEST_ASSERT_TRUE(row_has(8u, "Floppy B:     : None"));
+    for (unsigned col = 40u; col < 77u; col++) /* row 8 right: empty between the divider and the frame */
+        TEST_ASSERT_EQUAL_HEX8(0x20u, char_at(8u, col));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:")); /* the messages below the box */
     TEST_ASSERT_TRUE(row_has(11u, "Boot failed"));
     TEST_ASSERT_EQUAL_HEX8(0x07u, attr_at(10u, 0u));
@@ -186,22 +178,25 @@ static void test_box_defaults_no_platform(void)
 
 static void test_box_board_and_floppy(void)
 {
-    const ru_board_info_t bi = board(RU_QSPI_NORMAL, false, 21000u, 0xEFu, 0x40u, 0x18u);
+    const ru_board_info_t bi = board(50400u, 0xEFu, 0x40u, 0x18u);
     const bios_platform_t plat = {.board = &bi, .floppy_src = "flash"};
     power_on(&plat, NULL, FLOPPY_144);
     TEST_ASSERT_TRUE(row_has(7u, "Floppy A:     : 1440 KB (flash)"));
-    TEST_ASSERT_TRUE(row_has(5u, "QSPI Speed    : Normal"));
-    TEST_ASSERT_TRUE(row_has(6u, "PSRAM Clock   : 21.00 MHz"));
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : W25Q128 16 MB QPI"));
+    TEST_ASSERT_TRUE(row_has(5u, "PSRAM         : 8 MB SPI 50.40 MHz"));
+    TEST_ASSERT_EQUAL_HEX8('z', char_at(5u, 74u)); /* 18 characters from screen column 57: ends at 74 */
+    TEST_ASSERT_EQUAL_HEX8(0x20u, char_at(5u, 75u));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : W25Q128 16 MB"));
+    TEST_ASSERT_EQUAL_HEX8('B', char_at(6u, 69u)); /* nothing behind the size */
+    TEST_ASSERT_EQUAL_HEX8(0x20u, char_at(6u, 70u));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:"));
     TEST_ASSERT_EQUAL_HEX16(0x7C00u, m.cpu.ip); /* booted: the JMP $ of the boot sector */
 }
 
-/* U2b: the boot floppy is a 720 KB medium: the box shows its size, CMOS 10h reports drive type 3 for A: and INT 19h
+/* the boot floppy is a 720 KB medium: the box shows its size, CMOS 10h reports drive type 3 for A: and INT 19h
  * boots from it */
 static void test_box_floppy_720k(void)
 {
-    const ru_board_info_t bi = board(RU_QSPI_NORMAL, false, 21000u, 0xEFu, 0x40u, 0x18u);
+    const ru_board_info_t bi = board(50400u, 0xEFu, 0x40u, 0x18u);
     const bios_platform_t plat = {.board = &bi, .floppy_src = "flash"};
     power_on(&plat, NULL, FLOPPY_720);
     TEST_ASSERT_TRUE(row_has(7u, "Floppy A:     : 720 KB (flash)"));
@@ -210,77 +205,52 @@ static void test_box_floppy_720k(void)
     TEST_ASSERT_EQUAL_HEX8(0x30u, bios_cmos_rd(&bios, CMOS_FLOPPY));
 }
 
-static void test_box_qspi_and_nor_variants(void)
+static void test_box_psram_and_nor_variants(void)
 {
-    ru_board_info_t bi = board(RU_QSPI_SAFE, true, 10500u, 0x00u, 0x00u, 0x00u);
+    ru_board_info_t bi = board(50000u, 0x00u, 0x00u, 0x00u);
     const bios_platform_t plat = {.board = &bi};
     power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(5u, "QSPI Speed    : Safe (auto)"));
-    TEST_ASSERT_TRUE(row_has(6u, "PSRAM Clock   : 10.50 MHz"));
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : not found"));
+    TEST_ASSERT_TRUE(row_has(5u, "PSRAM         : 8 MB SPI 50.00 MHz"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : not found"));
     TEST_ASSERT_TRUE(row_has(7u, "Floppy A:     : 1440 KB"));
-    TEST_ASSERT_FALSE(row_has(7u, "("));
-    bi = board(RU_QSPI_SAFE, false, 12600u, 0xC2u, 0x20u, 0x18u);
+    TEST_ASSERT_TRUE(row_has(10u, "Booting from A:")); /* no note */
+    bi = board(0u, 0xC2u, 0x20u, 0x18u);
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(5u, "QSPI Speed    : Safe"));
-    TEST_ASSERT_FALSE(row_has(5u, "(auto)"));
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : C22018 16 MB QPI"));
-    bi = board(RU_QSPI_NORMAL, false, 21000u, 0xEFu, 0x70u, 0x14u); /* W25Q80, 1 MB: below 4 MB, not supported */
+    TEST_ASSERT_TRUE(row_has(5u, "PSRAM         : -")); /* no PSRAM info */
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : C22018 16 MB"));
+    bi = board(50400u, 0xEFu, 0x40u, 0x17u);
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : not supported"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : W25Q64 8 MB"));
+    bi = board(50400u, 0xEFu, 0x70u, 0x14u); /* W25Q80, 1 MB: below 4 MB, not supported */
+    power_on(&plat, NULL, 0u);
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : not supported"));
     TEST_ASSERT_TRUE(row_has(10u, "NOR: not supported (EF 70 14)"));
     TEST_ASSERT_TRUE(row_has(11u, "Booting from A:")); /* the cursor moved down by the note */
-    bi = board(RU_QSPI_NORMAL, false, 21000u, 0xFFu, 0xFFu, 0xFFu);
+    bi = board(50400u, 0xFFu, 0xFFu, 0xFFu);
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : not found"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : not found"));
 }
 
-/* U3 task 2: the NOR row's mode word and the notes under the box (QE written once, read check failed, init failed) */
-static void test_box_nor_modes_and_notes(void)
+/* the notes under the box: read check failed, init failed (one line each) */
+static void test_box_nor_notes(void)
 {
-    ru_board_info_t bi = board(RU_QSPI_NORMAL, false, 21000u, 0xEFu, 0x40u, 0x18u);
+    ru_board_info_t bi = board(50400u, 0xEFu, 0x40u, 0x18u);
     const bios_platform_t plat = {.board = &bi};
-    TEST_ASSERT_TRUE(bi.nor_qpi_ok);
     power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : W25Q128 16 MB QPI")); /* attempt ok */
-    bi.nor_qpi_ok = false; /* attempt failed: the base mode shows */
-    bi.nor_mode = RU_ND_MODE_QUAD;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : W25Q128 16 MB QUAD"));
-    bi.nor_mode = RU_ND_MODE_SPI;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : W25Q128 16 MB SPI"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : W25Q128 16 MB"));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:")); /* no note */
-    bi.nor_mode = RU_ND_MODE_QUAD;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : W25Q128 16 MB QUAD"));
-    bi.nor_qe_written = true;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(10u, "NOR: QE bit set (one-time)"));
-    TEST_ASSERT_TRUE(row_has(11u, "Booting from A:"));
-    bi.nor_qe_written = false;
-    bi.nor_qe_blocked = true;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(10u, "NOR: QE bit missing (not written)"));
-    bi.nor_qe_blocked = false;
     bi.nor_supported = false;
     bi.nor_reason = RU_NOR_REASON_READ_CHECK;
     bi.nor_check = RU_NOR_CHECK_FAILED;
     power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : read check failed"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : read check failed"));
     TEST_ASSERT_TRUE(row_has(10u, "NOR: read check failed (C: off)"));
     TEST_ASSERT_TRUE(row_has(11u, "Booting from A:"));
     bi.nor_reason = RU_NOR_REASON_INIT;
     power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(7u, "NOR Flash     : init failed"));
+    TEST_ASSERT_TRUE(row_has(6u, "NOR Flash     : init failed"));
     TEST_ASSERT_TRUE(row_has(10u, "NOR: init failed (C: off)"));
-    /* read check failed and QE written: two notes */
-    bi.nor_reason = RU_NOR_REASON_READ_CHECK;
-    bi.nor_qe_written = true;
-    power_on(&plat, NULL, FLOPPY_144);
-    TEST_ASSERT_TRUE(row_has(10u, "NOR: read check failed (C: off)"));
-    TEST_ASSERT_TRUE(row_has(11u, "NOR: QE bit set (one-time)"));
-    TEST_ASSERT_TRUE(row_has(12u, "Booting from A:"));
+    TEST_ASSERT_TRUE(row_has(11u, "Booting from A:"));
 }
 
 static void test_box_settings(void)
@@ -314,34 +284,34 @@ static void test_box_once_per_boot(void)
 
 /* U5 task 3: the row "Floppy B:" - from the platform state (READY with the size of the medium, incompatible + a note),
  * without a platform hook from drive 1; CMOS 10h and the equipment word count B:; every cold POST asks for a B: sync */
-/* U6a task 2: the row "RTC" (6th row of the right column - the box keeps its height, bottom frame row 9), the values
+/* the row "RTC" (last row of the right column - the box keeps its height, bottom frame row 9), the values
  * None / DS3231 / DS3231 invalid, the note under the box only for "invalid" */
 static void test_box_rtc(void)
 {
     power_on(NULL, NULL, 0u); /* no platform: None */
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : None"));
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : None"));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:"));
     TEST_ASSERT_EQUAL_HEX8(0xC8u, char_at(9u, 2u)); /* bottom frame unchanged */
     const bios_platform_t none = {.board = NULL};   /* a platform without the hook: None */
     power_on(&none, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : None"));
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : None"));
     const bios_platform_t plat = {.rtc_state = plat_rtc_state};
     rtc_st = BIOS_RTC_NONE;
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : None"));
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : None"));
     TEST_ASSERT_FALSE(row_has(10u, "RTC:"));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:"));
     rtc_st = BIOS_RTC_OK;
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : DS3231"));
-    TEST_ASSERT_FALSE(row_has(8u, "invalid"));
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : DS3231"));
+    TEST_ASSERT_FALSE(row_has(7u, "invalid"));
     TEST_ASSERT_FALSE(row_has(10u, "RTC:"));
     TEST_ASSERT_TRUE(row_has(10u, "Booting from A:"));
-    TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(8u, 77u)); /* the value stays inside the box */
+    TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(7u, 77u)); /* the value stays inside the box */
     rtc_st = BIOS_RTC_INVALID;
     power_on(&plat, NULL, 0u);
-    TEST_ASSERT_TRUE(row_has(8u, "RTC           : DS3231 invalid"));
-    TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(8u, 77u));
+    TEST_ASSERT_TRUE(row_has(7u, "RTC           : DS3231 invalid"));
+    TEST_ASSERT_EQUAL_HEX8(0xBAu, char_at(7u, 77u));
     TEST_ASSERT_TRUE(row_has(10u, "RTC: time invalid - set it with DATE and TIME"));
     TEST_ASSERT_TRUE(row_has(11u, "Booting from A:"));
     TEST_ASSERT_EQUAL_HEX8(0xC8u, char_at(9u, 2u));
@@ -397,7 +367,7 @@ static void test_box_floppy_b(void)
 /* the longest values end with a blank column before the divider resp. the right frame */
 static void test_box_value_widths(void)
 {
-    const ru_board_info_t bi = board(RU_QSPI_SAFE, true, 10500u, 0xC2u, 0x20u, 0x18u);
+    const ru_board_info_t bi = board(50400u, 0xC2u, 0x20u, 0x18u);
     const bios_platform_t plat = {.board = &bi, .floppy_src = "a-long-source"};
     power_on(&plat, NULL, FLOPPY_144);
     TEST_ASSERT_EQUAL_HEX8(0x20u, char_at(7u, 38u)); /* "1440 KB (a-long-so" cut at 18 */
@@ -413,8 +383,8 @@ void run_bios_sysconf_tests(void)
     RUN_TEST(test_box_defaults_no_platform);
     RUN_TEST(test_box_board_and_floppy);
     RUN_TEST(test_box_floppy_720k);
-    RUN_TEST(test_box_qspi_and_nor_variants);
-    RUN_TEST(test_box_nor_modes_and_notes);
+    RUN_TEST(test_box_psram_and_nor_variants);
+    RUN_TEST(test_box_nor_notes);
     RUN_TEST(test_box_settings);
     RUN_TEST(test_box_once_per_boot);
     RUN_TEST(test_box_value_widths);

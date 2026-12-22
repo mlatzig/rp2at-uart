@@ -4,8 +4,8 @@
 
 #include "rp2atu/psram/clock_plan.h"
 #include "rp2atu/psram/psram_cmd.h"
-#include "rp2atu/psram/psram_prog.h"
 #include "rp2atu/psram/psram_test.h"
+#include "rp2atu/psram/spi_prog.h"
 #include "test_suites.h"
 #include "unity.h"
 
@@ -13,23 +13,23 @@
 
 static void test_cmd_read_header(void)
 {
-    uint8_t h[RU_PSRAM_HDR_LEN];
+    uint8_t h[RU_PSRAM_READ_HDR_LEN];
     TEST_ASSERT_TRUE(ru_psram_read_hdr(h, 0x123456u, 32u));
-    const uint8_t want[] = {7u, 6u + 64u, 0xEBu, 0x12u, 0x34u, 0x56u};
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, h, 6);
+    const uint8_t want[] = {0x0Bu, 0x12u, 0x34u, 0x56u, 0x00u}; /* fast read: one dummy byte */
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, h, 5);
 }
 
 static void test_cmd_write_header(void)
 {
-    uint8_t h[RU_PSRAM_HDR_LEN];
+    uint8_t h[RU_PSRAM_WRITE_HDR_LEN];
     TEST_ASSERT_TRUE(ru_psram_write_hdr(h, 0x7FFC00u, 64u));
-    const uint8_t want[] = {8u + 128u - 1u, 0u, 0x02u, 0x7Fu, 0xFCu, 0x00u};
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, h, 6);
+    const uint8_t want[] = {0x02u, 0x7Fu, 0xFCu, 0x00u};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, h, 4);
 }
 
 static void test_cmd_range_limits(void)
 {
-    uint8_t h[RU_PSRAM_HDR_LEN];
+    uint8_t h[RU_PSRAM_READ_HDR_LEN];
     TEST_ASSERT_FALSE(ru_psram_read_hdr(h, 0u, 0u));
     TEST_ASSERT_FALSE(ru_psram_read_hdr(h, 0u, RU_PSRAM_MAX_XFER + 1u));
     TEST_ASSERT_TRUE(ru_psram_read_hdr(h, 0u, RU_PSRAM_MAX_XFER));
@@ -49,39 +49,30 @@ static void test_cmd_spi_header_and_id(void)
     const uint8_t want[] = {0x02u, 0x7Fu, 0xFFu, 0xFFu};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(want, h, 4);
     TEST_ASSERT_FALSE(ru_psram_spi_hdr(h, RU_PSRAM_CMD_WRITE, RU_PSRAM_SIZE));
+    TEST_ASSERT_TRUE(ru_psram_spi_hdr(h, RU_PSRAM_CMD_READ_ID, 0u));
+    TEST_ASSERT_EQUAL_HEX8(0x9Fu, h[0]);
     TEST_ASSERT_TRUE(ru_psram_id_ok(0x0Du, 0x5Du));
     TEST_ASSERT_FALSE(ru_psram_id_ok(0x0Du, 0x55u));
     TEST_ASSERT_FALSE(ru_psram_id_ok(0x00u, 0x5Du));
     TEST_ASSERT_FALSE(ru_psram_id_ok(0xFFu, 0xFFu));
 }
 
-static void test_burst_limit_by_sck(void)
+static void test_spi_burst_by_periods(void)
 {
-    /* 7 us budget: clocks = sck * 7e-6; 14 fixed clocks (8 header + 6 wait), 2 per byte */
-    TEST_ASSERT_EQUAL_UINT32(63u, ru_psram_max_burst(20000000u));
-    TEST_ASSERT_EQUAL_UINT32(64u, ru_psram_max_burst(21000000u)); /* 66 -> capped */
-    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_max_burst(2285714u));   /* 15 clocks: nothing fits */
-    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_max_burst(2285715u));   /* 16 clocks: 1 byte */
-    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_max_burst(0u));
-}
-
-static void test_burst_limit_by_periods(void)
-{
-    /* 7 us budget in sys clocks; reads: 8 wr + 6 rd + RU_PSRAM_XFER_OVERHEAD_CLOCKS (100) + 2 rd per byte, writes:
-     * 8 wr + 100 + 2 wr per byte */
-    TEST_ASSERT_EQUAL_UINT32(100u, RU_PSRAM_XFER_OVERHEAD_CLOCKS);
-    TEST_ASSERT_EQUAL_UINT32(58u, ru_psram_max_burst_periods(200000000u, 10u, 10u)); /* (1400 - 240) / 20 */
-    TEST_ASSERT_EQUAL_UINT32(57u, ru_psram_max_burst_periods(125000000u, 6u, 6u));   /* (875 - 184) / 12 */
-    TEST_ASSERT_EQUAL_UINT32(23u, ru_psram_max_burst_periods(100000000u, 10u, 10u));
-    /* the operating points: 200 MHz N 7 still capped at 64; 125 MHz is only the burst formula (no operating point) */
-    TEST_ASSERT_EQUAL_UINT32(64u, ru_psram_max_burst_periods(200000000u, 7u, 7u));
-    TEST_ASSERT_EQUAL_UINT32(48u, ru_psram_max_burst_periods(125000000u, 7u, 7u));
-    /* a slow write phase limits: reads would allow 143, writes (1400 - 128 - 100) / 32 = 36 */
-    TEST_ASSERT_EQUAL_UINT32(36u, ru_psram_max_burst_periods(200000000u, 16u, 4u));
-    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_max_burst_periods(10000000u, 10u, 10u));
-    /* boundary: reads need 8 * 4 + 6 * 4 + 100 + 2 * 4 = 164 clocks for one byte, 7 us at 23.5 MHz = 164.5 */
-    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_max_burst_periods(23500000u, 4u, 4u));
-    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_max_burst_periods(23400000u, 4u, 4u)); /* 163.8 -> 163 clocks */
+    /* 7 us budget in sys clocks minus RU_SPI_XFER_OVERHEAD_CLOCKS (100), 8 * N sys clocks per byte; reads carry 5
+     * header bytes (0Bh + address + dummy), writes 4; the smaller payload rounded down to a power of two, <= 64 */
+    TEST_ASSERT_EQUAL_UINT32(100u, RU_SPI_XFER_OVERHEAD_CLOCKS);
+    TEST_ASSERT_EQUAL_UINT32(32u, ru_psram_spi_burst(252000000u, 5u));  /* (1764 - 100) / 40 = 41 - 5 = 36 */
+    TEST_ASSERT_EQUAL_UINT32(32u, ru_psram_spi_burst(200000000u, 4u));  /* (1400 - 100) / 32 = 40 - 5 = 35 */
+    TEST_ASSERT_EQUAL_UINT32(8u, ru_psram_spi_burst(200000000u, 8u));   /* 20 - 5 = 15 */
+    TEST_ASSERT_EQUAL_UINT32(8u, ru_psram_spi_burst(252000000u, 10u));  /* 20 - 5 = 15 */
+    TEST_ASSERT_EQUAL_UINT32(4u, ru_psram_spi_burst(200000000u, 16u));  /* 10 - 5 = 5 */
+    TEST_ASSERT_EQUAL_UINT32(16u, ru_psram_spi_burst(125000000u, 4u));  /* 24 - 5 = 19 */
+    TEST_ASSERT_EQUAL_UINT32(64u, ru_psram_spi_burst(1000000000u, 4u)); /* capped */
+    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_spi_burst(100000000u, 16u));  /* 4 bytes: not even the header */
+    /* boundary: one read byte needs (5 + 1) * 32 + 100 = 292 clocks, 7 us at 41.72 MHz = 292.04, at 41.7 MHz 291.9 */
+    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_spi_burst(41720000u, 4u));
+    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_spi_burst(41700000u, 4u));
 }
 
 static void test_pow2_burst(void)
@@ -92,6 +83,29 @@ static void test_pow2_burst(void)
     TEST_ASSERT_EQUAL_UINT32(32u, ru_psram_pow2_burst(63u));
     TEST_ASSERT_EQUAL_UINT32(64u, ru_psram_pow2_burst(64u));
     TEST_ASSERT_EQUAL_UINT32(64u, ru_psram_pow2_burst(200u)); /* <= RU_PSRAM_MAX_XFER */
+}
+
+/* the cache backend splits a line into line / burst transactions; bursts below 8 bytes are not accepted */
+static void test_burst_ok_and_line_split(void)
+{
+    TEST_ASSERT_TRUE(ru_psram_burst_ok(8u));
+    TEST_ASSERT_TRUE(ru_psram_burst_ok(16u));
+    TEST_ASSERT_TRUE(ru_psram_burst_ok(32u));
+    TEST_ASSERT_TRUE(ru_psram_burst_ok(64u));
+    TEST_ASSERT_FALSE(ru_psram_burst_ok(0u));
+    TEST_ASSERT_FALSE(ru_psram_burst_ok(4u));
+    TEST_ASSERT_FALSE(ru_psram_burst_ok(48u));
+    TEST_ASSERT_FALSE(ru_psram_burst_ok(128u));
+    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_line_xfers(32u, 32u));
+    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_line_xfers(32u, 64u));
+    TEST_ASSERT_EQUAL_UINT32(2u, ru_psram_line_xfers(32u, 16u));
+    TEST_ASSERT_EQUAL_UINT32(4u, ru_psram_line_xfers(32u, 8u));
+    TEST_ASSERT_EQUAL_UINT32(8u, ru_psram_line_xfers(64u, 8u));
+    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_line_xfers(32u, 4u));
+    TEST_ASSERT_EQUAL_UINT32(0u, ru_psram_line_xfers(32u, 48u));
+    /* a 1-KB page divides into whole bursts: no burst crosses a page */
+    for (uint32_t b = 8u; b <= RU_PSRAM_MAX_XFER; b *= 2u)
+        TEST_ASSERT_EQUAL_UINT32(0u, RU_PSRAM_PAGE % b);
 }
 
 static void test_pattern_depends_on_address_and_seed(void)
@@ -108,242 +122,15 @@ static void test_pattern_depends_on_address_and_seed(void)
     TEST_ASSERT_EQUAL_UINT8(ru_psram_pattern(0x1234u, 7u), ru_psram_pattern(0x1234u, 7u));
 }
 
-/* ---- PIO program ---- */
-
-#define DELAY_OF(w, cs) (((w) >> 8) & ((cs) ? 7u : 15u))
-#define SCK_OF(w) (((w) >> 12) & 1u)
-#define CS_OF(w) (((w) >> 11) & 1u)
-
-/* Simulates one pass over the read part from instruction 8: the SCK level of each sys clock and the clock of `in`. */
-static void read_waveform(const ru_psram_prog_t *p, bool cs, unsigned *levels, unsigned *nclk, int *in_clock,
-                          unsigned *loop_clocks)
-{
-    unsigned c = 0u;
-    *in_clock = -1;
-    for (unsigned i = 8u; i < p->len; i++) {
-        uint16_t w = p->ins[i];
-        unsigned len = 1u + DELAY_OF(w, cs);
-        if ((w & 0xE000u) == 0x4000u) {
-            *in_clock = (int)c; /* the first (only) in */
-            *loop_clocks = 0u;
-        }
-        for (unsigned k = 0; k < len; k++)
-            levels[c++] = SCK_OF(w);
-    }
-    *nclk = c;
-    if (*in_clock >= 0)
-        *loop_clocks = c - (unsigned)*in_clock;
-}
-
-static void check_read_program(unsigned n, unsigned d, bool cs)
-{
-    ru_psram_prog_params_t pp = {8u, n, d, cs, 0u};
-    ru_psram_prog_t p;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_LESS_OR_EQUAL_UINT8(RU_PSRAM_PROG_MAX, p.len);
-    unsigned lv[256], nclk, loop;
-    int inc;
-    read_waveform(&p, cs, lv, &nclk, &inc, &loop);
-    /* pre-roll clocks 0..d-1, then the loop body d..d+n-1 with `in` first: SCK level of sys clock c is high iff
-     * c % n < n / 2; the sample sits at clock d; one loop iteration is exactly n clocks */
-    TEST_ASSERT_EQUAL_INT((int)d, inc);
-    TEST_ASSERT_EQUAL_UINT32(n, loop);
-    TEST_ASSERT_EQUAL_UINT32(d + n, nclk);
-    for (unsigned c = 0; c < nclk; c++)
-        TEST_ASSERT_EQUAL_UINT32(c % n < n / 2u ? 1u : 0u, lv[c]);
-}
-
-static void test_prog_read_waveform_one_bit_layout(void)
-{
-    for (unsigned n = 4u; n <= 32u; n += 3u)
-        for (unsigned d = 0u; d < 2u * n; d += 5u)
-            check_read_program(n, d, false);
-    check_read_program(10u, 3u, false);
-    check_read_program(11u, 0u, false);  /* odd period, sample at the first clock */
-    check_read_program(12u, 23u, false); /* latest sample slot */
-}
-
-static void test_prog_read_waveform_two_bit_layout(void)
-{
-    for (unsigned n = 4u; n <= 16u; n++)
-        for (unsigned d = 0u; d < 2u * n; d += 3u)
-            check_read_program(n, d, true);
-}
-
-static void test_prog_fixed_part(void)
-{
-    ru_psram_prog_params_t pp = {10u, 10u, 3u, false, 0u};
-    ru_psram_prog_t p;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_EQUAL_HEX16(0x6028u, p.ins[0]);  /* out x, 8 */
-    TEST_ASSERT_EQUAL_HEX16(0x6048u, p.ins[1]);  /* out y, 8 */
-    TEST_ASSERT_EQUAL_HEX16(0xE08Fu, p.ins[2]);  /* set pindirs, 0xF */
-    TEST_ASSERT_EQUAL_HEX16(0x6404u, p.ins[3]);  /* out pins, 4 side 0 delay 4 (wl 5) */
-    TEST_ASSERT_EQUAL_HEX16(0x1443u, p.ins[4]);  /* jmp x-- 3 side 1 delay 4 (wh 5) */
-    TEST_ASSERT_EQUAL_HEX16(0x0060u, p.ins[5]);  /* jmp !y 0 */
-    TEST_ASSERT_EQUAL_HEX16(0xE080u | (2u << 8), p.ins[6]); /* set pindirs 0, delay rl - 3 = 2 */
-    TEST_ASSERT_EQUAL_HEX16(0x0088u, p.ins[7]);  /* jmp y-- to the next instruction, 8 */
-}
-
-static void test_prog_two_bit_side_set_layout(void)
-{
-    ru_psram_prog_params_t pp = {10u, 10u, 3u, true, 0u};
-    ru_psram_prog_t p;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_EQUAL_HEX16(0x6028u | 0x0800u, p.ins[0]); /* idle instruction: CS (bit 11) high, SCK low */
-    for (unsigned i = 1u; i < p.len; i++)
-        TEST_ASSERT_EQUAL_UINT32(0u, CS_OF(p.ins[i]));    /* CS low on every other instruction */
-    TEST_ASSERT_EQUAL_UINT32(0u, SCK_OF(p.ins[0]));
-    TEST_ASSERT_EQUAL_UINT32(1u, SCK_OF(p.ins[4]));       /* write high phase: SCK high */
-    TEST_ASSERT_EQUAL_UINT32(4u, DELAY_OF(p.ins[4], true));
-    TEST_ASSERT_EQUAL_UINT32(4u, DELAY_OF(p.ins[3], true));
-    for (unsigned i = 0u; i < p.len; i++)
-        TEST_ASSERT_LESS_OR_EQUAL_UINT32(7u, DELAY_OF(p.ins[i], true));
-    /* the same program in the 1-bit layout has no CS bit anywhere */
-    pp.cs_in_program = false;
-    ru_psram_prog_t q;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &q));
-    TEST_ASSERT_EQUAL_HEX16(0x6028u, q.ins[0]);
-}
-
-static void test_prog_parameter_limits(void)
-{
-    ru_psram_prog_t p;
-    memset(&p, 0, sizeof p);
-    ru_psram_prog_params_t pp = {10u, 10u, 3u, false, 0u};
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    unsigned len = p.len;
-    TEST_ASSERT_GREATER_THAN(8u, len);
-    ru_psram_prog_t keep = p;
-    pp.rd_period = 3u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.rd_period = 33u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.rd_period = 32u;
-    pp.sample = 64u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.sample = 63u;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    pp.rd_period = 10u;
-    pp.sample = 20u; /* 2 * rd_period */
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.sample = 3u;
-    pp.wr_period = 3u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.wr_period = 33u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    /* the 2-bit layout allows 16 at most */
-    pp.wr_period = 16u;
-    pp.rd_period = 16u;
-    pp.cs_in_program = true;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    pp.rd_period = 17u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    pp.rd_period = 16u;
-    pp.wr_period = 17u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_EQUAL_UINT32(32u, ru_psram_prog_period_max(false));
-    TEST_ASSERT_EQUAL_UINT32(16u, ru_psram_prog_period_max(true));
-    /* a failed build leaves the output unchanged */
-    ru_psram_prog_t out = keep;
-    pp.wr_period = 2u;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &out));
-    TEST_ASSERT_EQUAL_MEMORY(&keep, &out, sizeof out);
-}
-
-static void test_prog_fits_instruction_memory(void)
-{
-    /* every legal 1-bit combination with a plausible sample fits into 32 instructions or is refused cleanly */
-    for (unsigned n = 4u; n <= 32u; n++)
-        for (unsigned d = 0u; d < 2u * n; d++) {
-            ru_psram_prog_params_t pp = {n, n, d, false, 0u};
-            ru_psram_prog_t p;
-            if (ru_psram_prog_build(&pp, &p))
-                TEST_ASSERT_LESS_OR_EQUAL_UINT8(RU_PSRAM_PROG_MAX, p.len);
-        }
-}
-
-static void test_prog_window(void)
-{
-    const uint32_t err[] = {5u, 0u, 0u, 3u, 0u, 0u, 0u, 1u, 0u, 0u, 0u};
-    unsigned first, len;
-    ru_psram_prog_window(err, 11u, &first, &len);
-    TEST_ASSERT_EQUAL_UINT32(4u, first); /* 4..6 and 8..10 are both 3 long: the earlier one */
-    TEST_ASSERT_EQUAL_UINT32(3u, len);
-    const uint32_t bad[] = {1u, 2u};
-    ru_psram_prog_window(bad, 2u, &first, &len);
-    TEST_ASSERT_EQUAL_UINT32(0u, len);
-    const uint32_t good[] = {0u, 0u, 0u};
-    ru_psram_prog_window(good, 3u, &first, &len);
-    TEST_ASSERT_EQUAL_UINT32(0u, first);
-    TEST_ASSERT_EQUAL_UINT32(3u, len);
-}
-
 static void test_cs_high_clocks(void)
 {
     TEST_ASSERT_EQUAL_UINT32(4u, ru_psram_cs_high_clocks(200000000u)); /* 3.6 */
+    TEST_ASSERT_EQUAL_UINT32(5u, ru_psram_cs_high_clocks(252000000u)); /* 4.54 */
     TEST_ASSERT_EQUAL_UINT32(3u, ru_psram_cs_high_clocks(125000000u)); /* 2.25 */
     TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_cs_high_clocks(55555555u));  /* 17.99 ns per clock >= 18 ns? 0.99999 -> 1 */
     TEST_ASSERT_EQUAL_UINT32(2u, ru_psram_cs_high_clocks(55555556u));  /* just above 1.0 clock */
     TEST_ASSERT_EQUAL_UINT32(18u, ru_psram_cs_high_clocks(1000000000u));
     TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_cs_high_clocks(0u));
-}
-
-/* CS-high clocks between two back-to-back transactions: instruction 0 is the only one with CS high; its side-set applies
- * when it starts (also while stalled), the delay runs after the stall, the next instruction drops CS. */
-static void check_cs_high(uint32_t khz)
-{
-    ru_clock_plan_t pl;
-    TEST_ASSERT_TRUE(ru_clock_plan_make(khz, &pl));
-    ru_psram_prog_params_t pp = {pl.psram_wr_period, pl.psram_period, pl.psram_sample, true, pl.psram_cs_high};
-    ru_psram_prog_t p;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    unsigned high_clocks = 1u + DELAY_OF(p.ins[0], true);
-    TEST_ASSERT_EQUAL_UINT32(pl.psram_cs_high, high_clocks);
-    TEST_ASSERT_EQUAL_UINT32(0u, CS_OF(p.ins[1]));
-    /* ns: clocks * 1e9 / sys_hz >= tCPH */
-    TEST_ASSERT_TRUE((uint64_t)high_clocks * 1000000000ull >= (uint64_t)RU_PSRAM_TCPH_NS * pl.sys_hz);
-    /* and without the delay it would be too short */
-    TEST_ASSERT_TRUE((uint64_t)1 * 1000000000ull < (uint64_t)RU_PSRAM_TCPH_NS * pl.sys_hz);
-}
-
-static void test_prog_cs_high_between_transactions(void)
-{
-    check_cs_high(200000u);
-    check_cs_high(252000u);
-    ru_psram_prog_params_t pp = {10u, 10u, 3u, true, 9u};
-    ru_psram_prog_t p;
-    TEST_ASSERT_FALSE(ru_psram_prog_build(&pp, &p)); /* more than 8 clocks do not fit the delay field */
-    pp.cs_high = 8u;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_EQUAL_UINT32(8u, 1u + DELAY_OF(p.ins[0], true));
-    pp.cs_in_program = false; /* software CS: no delay on instruction 0 */
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-    TEST_ASSERT_EQUAL_HEX16(0x6028u, p.ins[0]);
-}
-
-/* the header/wait part (instructions 0..7) for every write period and both layouts */
-static void test_prog_header_part(void)
-{
-    for (int cs = 0; cs <= 1; cs++) {
-        unsigned pmax = cs ? 16u : 32u;
-        for (unsigned wr = 4u; wr <= pmax; wr++) {
-            for (unsigned rd = 4u; rd <= pmax; rd += 4u) {
-                ru_psram_prog_params_t pp = {wr, rd, 1u, cs != 0, 1u};
-                ru_psram_prog_t p;
-                TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &p));
-                unsigned wh = wr / 2u, wl = wr - wh, rl = rd - rd / 2u;
-                TEST_ASSERT_EQUAL_HEX16(0x6028u | (cs ? 0x0800u : 0u), p.ins[0]); /* out x, 8 (CS high: bit 11) */
-                TEST_ASSERT_EQUAL_HEX16(0x6048u, p.ins[1]);            /* out y, 8 */
-                TEST_ASSERT_EQUAL_HEX16(0xE08Fu, p.ins[2]);            /* set pindirs, 0xF */
-                TEST_ASSERT_EQUAL_HEX16(0x6004u | ((wl - 1u) << 8), p.ins[3]);                /* out pins, 4: SCK low */
-                TEST_ASSERT_EQUAL_HEX16(0x1043u | ((wh - 1u) << 8), p.ins[4]);                /* jmp x--, 3: SCK high */
-                TEST_ASSERT_EQUAL_HEX16(0x0060u, p.ins[5]);            /* jmp !y, 0 */
-                TEST_ASSERT_EQUAL_HEX16(0xE080u | ((rl > 3u ? rl - 3u : 0u) << 8), p.ins[6]); /* set pindirs, 0 */
-                TEST_ASSERT_EQUAL_HEX16(0x0088u, p.ins[7]);            /* jmp y--, 8 */
-            }
-        }
-    }
 }
 
 /* ---- memory test with a simulated, faulty PSRAM ---- */
@@ -462,20 +249,39 @@ static void test_mem_stuck_bit_clear(void)
     TEST_ASSERT_EQUAL_STRING("FAILED at 000001h (pass 0: want FFh, got F7h; data bit 3)", run_desc(false));
 }
 
-static void test_mem_dead_sio_line(void)
+/* the sample point one slot off: every byte arrives shifted by one bit */
+static void test_mem_shifted_by_one_bit(void)
 {
-    /* SIO0 reads 0: bit 0 of every nibble wrong */
+    ru_psram_test_result_t r;
+    memset(&r, 0, sizeof r);
+    r.addr = 0x000040u;
+    r.pass = 3u;
+    r.want = 0xA6u;
+    r.got = 0x53u; /* one bit late, a 0 shifted in */
+    char buf[96];
+    ru_psram_test_describe(&r, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("FAILED at 000040h (pass 3: want A6h, got 53h; shifted by one bit (sample point))", buf);
+    r.got = 0xD3u; /* one bit late, a 1 shifted in */
+    ru_psram_test_describe(&r, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "; shifted by one bit"));
+    r.got = 0x4Du; /* one bit early */
+    ru_psram_test_describe(&r, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "; shifted by one bit"));
+    r.got = 0x5Au; /* something else: no hint */
+    ru_psram_test_describe(&r, buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("FAILED at 000040h (pass 3: want A6h, got 5Ah)", buf);
+}
+
+static void test_mem_dead_miso(void)
+{
+    /* MISO stuck low: every byte reads 00h - the first odd address of pass 0 fails */
     sim_reset();
-    sim.and_mask = (uint8_t)~0x11u;
-    TEST_ASSERT_EQUAL_STRING("FAILED at 000001h (pass 0: want FFh, got EEh; SIO0 wrong in both nibbles)", run_desc(false));
-    /* SIO3 reads 1 */
+    sim.and_mask = 0x00u;
+    TEST_ASSERT_EQUAL_STRING("FAILED at 000001h (pass 0: want FFh, got 00h)", run_desc(false));
+    /* MISO stuck high (no chip, pull-up): every byte reads FFh */
     sim_reset();
-    sim.or_mask = 0x88u;
-    TEST_ASSERT_EQUAL_STRING("FAILED at 000000h (pass 0: want 00h, got 88h; SIO3 wrong in both nibbles)", run_desc(false));
-    /* SIO2 reads 0 */
-    sim_reset();
-    sim.and_mask = (uint8_t)~0x44u;
-    TEST_ASSERT_EQUAL_STRING("FAILED at 000001h (pass 0: want FFh, got BBh; SIO2 wrong in both nibbles)", run_desc(false));
+    sim.or_mask = 0xFFu;
+    TEST_ASSERT_EQUAL_STRING("FAILED at 000000h (pass 0: want 00h, got FFh)", run_desc(false));
 }
 
 static void expect_walk_alias(uint32_t addr, uint32_t alias, const char *label)
@@ -621,8 +427,9 @@ static void test_describe_truncates(void)
 
 /* ---- clock plan ---- */
 
-static void check_plan(uint32_t khz, unsigned period, unsigned sample, uint32_t sck_hz, uint32_t burst,
-                       uint32_t test_burst, unsigned nor_period, unsigned nor_sample)
+/* one bus timing per operating point (board measurement): the 1-bit program builds with it, the PSRAM burst carries a
+ * 32-byte cache line in one transaction */
+static void check_plan(uint32_t khz, unsigned period, unsigned sample, uint32_t sck_hz)
 {
     ru_clock_plan_t p;
     TEST_ASSERT_TRUE(ru_clock_plan_make(khz, &p));
@@ -630,42 +437,23 @@ static void check_plan(uint32_t khz, unsigned period, unsigned sample, uint32_t 
     TEST_ASSERT_EQUAL_UINT32(khz, p.vco_khz / (p.postdiv1 * p.postdiv2));
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(RU_CLOCK_PLAN_VCO_MIN_KHZ, p.vco_khz);
     TEST_ASSERT_LESS_OR_EQUAL_UINT32(RU_CLOCK_PLAN_VCO_MAX_KHZ, p.vco_khz);
-    TEST_ASSERT_EQUAL_UINT32(period, p.psram_period);
-    TEST_ASSERT_EQUAL_UINT32(period, p.psram_wr_period);
-    TEST_ASSERT_EQUAL_UINT32(sample, p.psram_sample);
-    TEST_ASSERT_EQUAL_UINT32(sck_hz, p.psram_sck_hz);
-    TEST_ASSERT_EQUAL_UINT32(burst, p.psram_burst);
-    TEST_ASSERT_EQUAL_UINT32(burst, ru_psram_max_burst_periods(p.sys_hz, p.psram_wr_period, p.psram_period));
-    /* the plan's timing builds in both side-set layouts */
-    TEST_ASSERT_EQUAL_UINT32(test_burst, p.psram_test_burst);
+    TEST_ASSERT_EQUAL_UINT32(period, p.bus_period);
+    TEST_ASSERT_EQUAL_UINT32(sample, p.bus_sample);
+    TEST_ASSERT_FALSE(p.bus_sync_bypass); /* synchronisers on */
+    TEST_ASSERT_EQUAL_UINT32(sck_hz, p.bus_sck_hz);
+    TEST_ASSERT_EQUAL_UINT32(32u, p.psram_burst);
+    TEST_ASSERT_EQUAL_UINT32(ru_psram_spi_burst(p.sys_hz, p.bus_period), p.psram_burst);
+    TEST_ASSERT_EQUAL_UINT32(1u, ru_psram_line_xfers(32u, p.psram_burst));
     TEST_ASSERT_EQUAL_UINT32(ru_psram_cs_high_clocks(p.sys_hz), p.psram_cs_high);
-    ru_psram_prog_params_t pp = {p.psram_wr_period, p.psram_period, p.psram_sample, false, 0u};
-    ru_psram_prog_t prog;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &prog));
-    pp.cs_in_program = true;
-    pp.cs_high = p.psram_cs_high;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &prog));
-    /* the NOR working point builds in the 1-bit layout (200 MHz: N 6 d 5, board measurement; 252 MHz:
-     * N 8 d 5, measured U0 Task 5) */
-    TEST_ASSERT_EQUAL_UINT32(nor_period, p.nor_period);
-    TEST_ASSERT_EQUAL_UINT32(nor_sample, p.nor_sample);
-    TEST_ASSERT_FALSE(p.nor_sync_bypass);
-    TEST_ASSERT_EQUAL_UINT32(p.sys_hz / nor_period, p.nor_sck_hz);
-    ru_psram_prog_params_t np = {p.nor_period, p.nor_period, p.nor_sample, false, 0u};
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&np, &prog));
+    ru_spi_prog_params_t pp = {p.bus_period, p.bus_sample};
+    ru_spi_prog_t prog;
+    TEST_ASSERT_TRUE(ru_spi_prog_build(&pp, &prog));
 }
 
 static void test_clock_plan_operating_points(void)
 {
-    check_plan(200000u, 7u, 4u, 28571428u, 64u, 64u, 6u, 5u); /* board measurement: N 7 d 4, sync on */
-    check_plan(252000u, 8u, 5u, 31500000u, 64u, 64u, 8u, 5u); /* measured U0 Task 5 */
-    {
-        ru_clock_plan_t q;
-        TEST_ASSERT_TRUE(ru_clock_plan_make(200000u, &q));
-        TEST_ASSERT_FALSE(q.psram_sync_bypass);
-        TEST_ASSERT_TRUE(ru_clock_plan_make(252000u, &q));
-        TEST_ASSERT_FALSE(q.psram_sync_bypass);
-    }
+    check_plan(200000u, 4u, 5u, 50000000u); /* N 4 d 5 */
+    check_plan(252000u, 5u, 5u, 50400000u); /* N 5 d 5 */
     TEST_ASSERT_EQUAL_INT(0, ru_clock_plan_point_index(200000u));
     TEST_ASSERT_EQUAL_INT(1, ru_clock_plan_point_index(252000u));
     TEST_ASSERT_EQUAL_INT(-1, ru_clock_plan_point_index(125000u));
@@ -673,55 +461,6 @@ static void test_clock_plan_operating_points(void)
     TEST_ASSERT_EQUAL_UINT32(200000u, ru_clock_plan_point_khz(0u));
     TEST_ASSERT_EQUAL_UINT32(252000u, ru_clock_plan_point_khz(1u));
     TEST_ASSERT_EQUAL_UINT32(0u, ru_clock_plan_point_khz(2u));
-}
-
-/* the safe level (U2 Task 2): PSRAM measured (252 MHz N 16 d 7, 200 MHz N 14 d 6, sync on), NOR twice the normal
- * period, sample measured (252 MHz N 16 d 11, 200 MHz N 12 d 8); PLL and everything else as normal */
-static void check_safe(uint32_t khz, unsigned period, unsigned sample, unsigned nor_period, unsigned nor_sample)
-{
-    ru_clock_plan_t n, p;
-    TEST_ASSERT_TRUE(ru_clock_plan_make(khz, &n));
-    TEST_ASSERT_TRUE(ru_clock_plan_make_level(khz, RU_QSPI_SAFE, &p));
-    TEST_ASSERT_EQUAL_UINT32(n.sys_hz, p.sys_hz);
-    TEST_ASSERT_EQUAL_UINT32(n.vco_khz, p.vco_khz);
-    TEST_ASSERT_EQUAL_UINT32(n.postdiv1, p.postdiv1);
-    TEST_ASSERT_EQUAL_UINT32(n.postdiv2, p.postdiv2);
-    TEST_ASSERT_EQUAL_UINT32(period, p.psram_period);
-    TEST_ASSERT_EQUAL_UINT32(period, p.psram_wr_period);
-    TEST_ASSERT_EQUAL_UINT32(sample, p.psram_sample);
-    TEST_ASSERT_FALSE(p.psram_sync_bypass);
-    TEST_ASSERT_EQUAL_UINT32(p.sys_hz / period, p.psram_sck_hz);
-    /* about half the normal SCK */
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(n.psram_sck_hz * 6u / 10u, p.psram_sck_hz);
-    TEST_ASSERT_EQUAL_UINT32(ru_psram_max_burst_periods(p.sys_hz, period, period), p.psram_burst);
-    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(32u, p.psram_burst); /* the cache line */
-    TEST_ASSERT_EQUAL_UINT32(ru_psram_pow2_burst(p.psram_burst), p.psram_test_burst);
-    TEST_ASSERT_EQUAL_UINT32(n.psram_cs_high, p.psram_cs_high);
-    ru_psram_prog_params_t pp = {period, period, sample, true, p.psram_cs_high};
-    ru_psram_prog_t prog;
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&pp, &prog)); /* the 2-bit layout of the firmware (N <= 16) */
-    TEST_ASSERT_EQUAL_UINT32(nor_period, p.nor_period);
-    TEST_ASSERT_EQUAL_UINT32(2u * n.nor_period, p.nor_period);
-    TEST_ASSERT_EQUAL_UINT32(nor_sample, p.nor_sample);
-    TEST_ASSERT_FALSE(p.nor_sync_bypass);
-    TEST_ASSERT_EQUAL_UINT32(p.sys_hz / nor_period, p.nor_sck_hz);
-    ru_psram_prog_params_t np = {nor_period, nor_period, nor_sample, false, 0u};
-    TEST_ASSERT_TRUE(ru_psram_prog_build(&np, &prog));
-    /* the normal level through the level API = ru_clock_plan_make */
-    ru_clock_plan_t q;
-    TEST_ASSERT_TRUE(ru_clock_plan_make_level(khz, RU_QSPI_NORMAL, &q));
-    TEST_ASSERT_EQUAL_MEMORY(&n, &q, sizeof n);
-}
-
-static void test_clock_plan_safe_level(void)
-{
-    check_safe(252000u, 16u, 7u, 16u, 11u);
-    check_safe(200000u, 14u, 6u, 12u, 8u);
-    ru_clock_plan_t p;
-    memset(&p, 0xAB, sizeof p);
-    TEST_ASSERT_FALSE(ru_clock_plan_make_level(125000u, RU_QSPI_SAFE, &p));
-    TEST_ASSERT_FALSE(ru_clock_plan_make_level(252000u, (ru_qspi_level_t)7, &p));
-    TEST_ASSERT_EQUAL_UINT8(0xABu, ((uint8_t *)&p)[0]); /* unchanged */
 }
 
 static void test_clock_plan_rejects_other_clocks(void)
@@ -763,24 +502,16 @@ void run_psram_tests(void)
     RUN_TEST(test_cmd_write_header);
     RUN_TEST(test_cmd_range_limits);
     RUN_TEST(test_cmd_spi_header_and_id);
-    RUN_TEST(test_burst_limit_by_sck);
-    RUN_TEST(test_burst_limit_by_periods);
+    RUN_TEST(test_spi_burst_by_periods);
     RUN_TEST(test_pow2_burst);
+    RUN_TEST(test_burst_ok_and_line_split);
     RUN_TEST(test_pattern_depends_on_address_and_seed);
-    RUN_TEST(test_prog_read_waveform_one_bit_layout);
-    RUN_TEST(test_prog_read_waveform_two_bit_layout);
-    RUN_TEST(test_prog_fixed_part);
-    RUN_TEST(test_prog_two_bit_side_set_layout);
-    RUN_TEST(test_prog_parameter_limits);
-    RUN_TEST(test_prog_fits_instruction_memory);
-    RUN_TEST(test_prog_window);
     RUN_TEST(test_cs_high_clocks);
-    RUN_TEST(test_prog_cs_high_between_transactions);
-    RUN_TEST(test_prog_header_part);
     RUN_TEST(test_mem_good_chip);
     RUN_TEST(test_mem_stuck_bit_set);
     RUN_TEST(test_mem_stuck_bit_clear);
-    RUN_TEST(test_mem_dead_sio_line);
+    RUN_TEST(test_mem_dead_miso);
+    RUN_TEST(test_mem_shifted_by_one_bit);
     RUN_TEST(test_mem_swapped_address_lines);
     RUN_TEST(test_mem_shorted_address_bits);
     RUN_TEST(test_mem_stuck_address_line_above_blocks);
@@ -789,7 +520,6 @@ void run_psram_tests(void)
     RUN_TEST(test_mem_invalid_arguments);
     RUN_TEST(test_describe_truncates);
     RUN_TEST(test_clock_plan_operating_points);
-    RUN_TEST(test_clock_plan_safe_level);
     RUN_TEST(test_clock_plan_rejects_other_clocks);
     RUN_TEST(test_clock_plan_pll_search);
     sim_free();

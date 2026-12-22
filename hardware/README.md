@@ -2,7 +2,7 @@
 
 This folder holds the EAGLE design files of **dev-pi-pico-zero-02**, the author's RP2040-Zero dev board. RP2AT-UART
 was developed and tested on it. The board is a generic dev board: a socket for the Waveshare RP2040-Zero, a CH340
-USB-serial converter, its own 3.3 V regulator, two SO-8 places for SPI/QSPI memory chips, pull-up resistors, pin
+USB-serial converter, its own 3.3 V regulator, two SO-8 places for SPI memory chips, pull-up resistors, pin
 headers for most GPIOs and a small prototyping grid. Solder bridges connect the parts to the GPIOs.
 
 You do not need this board: the breadboard set-up in [`docs/hardware.md`](../docs/hardware.md) uses the same pins and
@@ -91,24 +91,25 @@ TP2 only with the DS3231 module. PAD1 is not used.
 
 PAD1 is a through-hole solder point (2.54 mm / 0.8 mm), not an SMD pad.
 
-**SPI / QSPI memory bus (U$1, U$2, header JP10 "LSPI") - header JP6**
+**SPI memory bus (U$1, U$2, header JP10 "LSPI") - header JP6**
 
-| Test pad | Net | U$1 / U$2 | JP10 | Next to | GPIO | SPI0 (hardware) | QSPI with a PIO | Pull-up |
-|---|---|---|---|---|---|---|---|---|
-| TP10 | LCS1 | U$1 pin 1 (/CS) | 2 | JP6.2 | GP1 | CSn | CS (side-set) | R3 10 kΩ |
-| TP9 | LSCK | pin 6 (CLK) | 3 | JP6.3 | GP2 | SCK | SCK (side-set) | - |
-| TP8 | LMOSI | pin 5 (SIO0/DI) | 4 | JP6.4 | GP3 | TX | D0 | - |
-| TP7 | LMISO | pin 2 (SIO1/DO) | 5 | JP6.5 | GP4 | RX | D1 | - |
-| TP6 | LWP | pin 3 (SIO2/WP) | 6 | JP6.6 | GP5 | - (high) | D2 | R6 10 kΩ |
-| TP11 | LHOLD | pin 7 (SIO3/HOLD) | 1 | JP6.7 | GP6 | - (high) | D3 | R2 10 kΩ |
-| TP5 | LCS2 | U$2 pin 1 (/CS) | 7 | JP6.8 | GP7 | software CS | CS by `set`/software | R7 10 kΩ |
+| Test pad | Net | U$1 / U$2 | JP10 | Next to | GPIO | 1-bit SPI (RP2AT-UART) | Pull-up |
+|---|---|---|---|---|---|---|---|
+| TP10 | LCS1 | U$1 pin 1 (/CS) | 2 | JP6.2 | GP1 | CS1 (PSRAM), software | R3 10 kΩ |
+| TP9 | LSCK | pin 6 (CLK) | 3 | JP6.3 | GP2 | SCK (PIO side-set) | - |
+| TP8 | LMOSI | pin 5 (SIO0/DI) | 4 | JP6.4 | GP3 | MOSI (PIO) | - |
+| TP7 | LMISO | pin 2 (SIO1/DO) | 5 | JP6.5 | GP4 | MISO (PIO) | - |
+| TP6 | LWP | pin 3 (SIO2/WP) | 6 | JP6.6 | GP5 | reserved: driven high (/WP inactive) | R6 10 kΩ |
+| TP11 | LHOLD | pin 7 (SIO3/HOLD) | 1 | JP6.7 | GP6 | reserved: driven high (/HOLD inactive) | R2 10 kΩ |
+| TP5 | LCS2 | U$2 pin 1 (/CS) | 7 | JP6.8 | GP7 | CS2 (NOR flash), software | R7 10 kΩ |
 
-- U$1 and U$2 share SCK and SIO0-SIO3; only the chip selects are separate (CS1 -> U$1, CS2 -> U$2).
+- U$1 and U$2 share all bus lines; only the chip selects are separate (CS1 -> U$1, CS2 -> U$2).
 - U$1/U$2 pin 4 = GND, pin 8 = 3.3 V (V+), decoupling capacitors C4/C5.
-- The names MOSI/MISO apply to 1-bit SPI mode, seen from the RP2040. In QSPI mode all four data lines are
-  bidirectional.
-- QSPI with a PIO: `out`/`in` from GP3 (4 pins), side-set from GP1 (2 bits: CS, SCK).
-- In 1-bit SPI mode: do not bridge LWP/LHOLD (or keep GP5/GP6 high); the pull-ups keep /WP and /HOLD inactive.
+- The names MOSI/MISO are seen from the RP2040. The firmware uses SCK, SIO0 (MOSI) and SIO1 (MISO) only.
+- The author's board keeps pins 3 and 7 of both chips on GP5/GP6 (bridges at TP6/TP11, pull-ups R6/R2), the wiring of
+  version 1.0 of the firmware. That is fine: the firmware drives GP5 and GP6 high, so /WP and /HOLD stay inactive. On a
+  new board you can leave TP6 and TP11 open; R6 and R2 then hold pins 3 and 7 high, like the 3V3 ties of the
+  breadboard guide.
 - JP10 also brings the bus out of the board (for example for external SPI devices), independent of the bridges.
 
 **GPIOs without a test pad**

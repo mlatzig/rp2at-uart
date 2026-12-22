@@ -12,7 +12,8 @@ hard disk C: in the NOR flash, see "Hard disk C: (U3)". Paths are relative to th
 ## Board
 
 `PICO_BOARD waveshare_rp2040_zero`. Bench console = USB-CDC of the Zero. UART0 TX GP12 / RX GP13 = CH340 (measurement
-line, no stdio there). QSPI bus: CS1 GP1 (PSRAM), SCK GP2, SIO0-3 GP3-6, CS2 GP7 (NOR). Optional DS3231 module (U6a)
+line, no stdio there). 1-bit SPI bus: CS1 GP1 (PSRAM), SCK GP2, MOSI GP3, MISO GP4, CS2 GP7 (NOR); GP5/GP6
+are reserved and driven high (boards wired for 1.0 have pins 3 and 7 of both chips there, see "Memory bus"). Optional DS3231 module (U6a)
 on I2C1: SDA GP10, SCL GP11 (JP8, pull-ups R5/R4 4.7 kOhm on the board; the pads' pull-ups are on as well). The module is
 detected at start-up only (plug it in before powering the board). A LIR2032 cell is not charged at 3.3 V: after a power
 loss the box shows "DS3231 invalid" - set the clock with DOS DATE and TIME (or use a CR2032 with the charging circuit removed).
@@ -43,7 +44,7 @@ builds picotool during the first configure/build, which needs network access and
 
 Presets (`CMakePresets.json`): `default` (firmware, `build/`), `host` (`build-host/`, `gcc` from PATH), `release`
 (firmware, `build-release/`). All use `CMAKE_BUILD_TYPE` Debug, the tested configuration (SDK code `-Og`; the emulator
-core is built with `-O3`, the QPI paths with `-O2`). The firmware presets take the SDK from `PICO_SDK_PATH`
+core is built with `-O3`, the memory bus paths `spi_bus.c`, `psram_spi.c`, `nor_spi.c`, `nor_cmd.c` and `nor_dev.c` with `-O2`). The firmware presets take the SDK from `PICO_SDK_PATH`
 (environment or cache; `-DPICO_SDK_FETCH_FROM_GIT=ON` lets `pico_sdk_import.cmake` clone it). The `flash_usb_<fw>`
 targets (`picotool load -x -f`) exist when the SDK found picotool. Firmware images contain no build-machine paths
 (`-ffile-prefix-map`: the SDK appears as `pico-sdk/`, this tree as `rp2at-uart/`, the build directory as `build/`).
@@ -113,7 +114,7 @@ cmake --build build-release --target release      # builds rp2atu + bench, then 
 | File | Content |
 |---|---|
 | `rp2at-uart-<ver>.uf2` | the firmware `rp2atu` with the boot floppy A: |
-| `rp2at-uart-<ver>-hwcheck.uf2` | the bench firmware as hardware check (PSRAM test, NOR ID, LED test) |
+| `rp2at-uart-<ver>-hwcheck.uf2` | the bench firmware as hardware check (PSRAM test, NOR ID and read check, LED test) |
 | `rp2at-uart-<ver>-sources-and-licences.zip` | the FreeDOS 1.4 package archives with the source code of every FreeDOS program on A: (unchanged) and `dfp100s.zip` (D-Flat+ 1.0.0, the library source EDIT's package lacks; see the README in the archive), a README with the file-to-package table and the description of the kernel change, the floppy scripts (`tools/mkbootdisk.py`, `tools/mktestdisk.py` and the modules they use), the licence texts of every part of the firmware (GPL-2, GW-BASIC MIT, Pico SDK BSD-3, TinyUSB MIT, the SDK's printf MIT, the USB descriptors of `src/hw/usb_desc.c` MIT, newlib's `COPYING.NEWLIB` from `tools/licences/`, font CC BY-SA 4.0, RP2AT-UART MIT + NOTICE), `SOURCES.TXT`, `THIRD_PARTY_NOTICES.md` and `SHA256SUMS.txt` of its content |
 | `SHA256SUMS.txt` | SHA-256 of the three files above |
 
@@ -174,7 +175,7 @@ py tools/uartctl.py cmd "i"
 ```
 
 Start clock: `-DRP2ATU_SYS_KHZ=252000` (cmake cache variable, default 200000; rebuild). A clock switch (`c 200|252`)
-resets the PSRAM (QPI exit + 66h/99h reset), its contents are lost. The firmware sets the clock once at start-up, before the PSRAM is used; `c 200|252` at run time is a bench tool only.
+stops the SPI bus and loads the bus timing of the new clock (`p use` / `n use` settings are replaced). The firmware sets the clock once at start-up, before the PSRAM is used; `c 200|252` at run time is a bench tool only.
 
 Further command groups (`h` lists them, `p` alone lists the PSRAM commands; each answer ends with `ok:` or `FAIL:`):
 
@@ -182,8 +183,8 @@ Further command groups (`h` lists them, `p` alone lists the PSRAM commands; each
 |---|---|
 | `led` | status LED: (no arg) state \| `test [ms]` (each colour ms, 100..5000, default 500) \| `fatal <n>` \| `alert <n>` (0 = off) |
 | `c` | clock: (state) \| `200\|252` (switch) \| `temp [s]` (chip temperature, 1/s) |
-| `p` | PSRAM commands (`p` = list), e.g. `p id [MHz]`, `p spi [MHz]`, `p qpi`, `p selftest`, `p test [MB]`, `p info`, `p pads`, `p use N d on\|bypass`, `p margin [KB] [REPS] [N...]`, `p margin write [KB] [N...]`, `p speed`, `p soak MIN`, `p mtest [KB] [ro]`, `p pincheck`, `p pins`, `p qpidiag`, `p qpitest`, `p raw ...`, `p layout cs\|soft`, `p safe\|normal` (U2: PSRAM timing level) |
-| `n` | NOR: `id`, `read`, `speed`, `bus` (read only), `safe\|normal` (U2: timing level), `use N d [on\|bypass]\|default`; `wtest yes <sector>` destroys (`n` = list); U3: `sfdp` (decode the SFDP tables, read only), `etest yes <sector> [count]` (erase 20h/D8h and page-program timing), `async yes <sector> [64]` (start an erase and run a PSRAM pattern test while the NOR is busy), `reprog yes <sector>` (program one page repeatedly, 1->0 only); the `yes` commands erase and write the given sector (only the last 1 MB of the detected size: sectors 3840..4095 on 16 MB, 1792..2047 on 8 MB, 768..1023 on 4 MB) - **that area is still part of drive C: (data area of `hdd_nor.c`, `GEOMS`) on every chip size: the `yes` commands destroy data on C:**; run them only on an empty or expendable NOR, then erase C: in the BIOS setup ("Erase C:") or run `FORMAT C:`. The start check and `n id` accept exactly the chips the firmware supports (`ru_nor_id_reason`, `nor_policy.h`): no NOR is the note "no NOR flash (optional)", an unsupported ID is red 2x |
+| `p` | PSRAM commands (`p` = list): `p id` (bit-banged reset + ID, about 1 MHz), `p test [MB]` (pattern write/read of 1..8 MB, default 8, plus 1 MB MB/s, the longest CS window and bit statistics with shift detection), `p selftest` (the firmware's start-up memory test + tCEM guard), `p speed` (1 MB write/read MB/s, longest transaction against tCEM), `p soak MIN` (8 MB passes with a new seed for MIN minutes), `p margin [KB] [N...]` (written at N 12, then a read sweep over every sample slot d with the synchronisers on and bypassed, the error-free window per N), `p use N d [on\|bypass] \| default` (the bus timing for PSRAM **and** NOR; default = the clock plan), `p info` (clock, bus timing, pads, last ID), `p pads [S Sf D Df H \| default]` (SCK mA, SCK fast, MOSI/MISO mA, fast, Schmitt), diagnosis `p pincheck`, `p pins` (no chip needed; GP5/GP6 are reported as "driven high (reserved, not probed)"), `p raw spi <hex> [n] [pd]`, `p raw cs <us>` |
+| `n` | NOR (`n` = list), read only: `id` (bit-banged ID against the PIO init, status registers), `read <addr> [len]`, `speed [MB]`, `bus [passes]` (PSRAM and NOR alternating, the NOR reference read bit-banged), `sfdp` (decode the SFDP tables), `margin [N...]` (sample-slot sweep over the first 64 KB window of C: with at least 48 KB data, CRCs bit-banged); `use ...` = `p use` (one timing for both chips). Write tests, **only sectors behind C:** (16 MB: 4049..4095, 8 MB: 2033..2047, 4 MB: 977..1023; a sector or range inside C: is refused before any bus access, and so is a timing whose write budget is below a 260-byte page program): `wtest yes <sector>` (erase, 16 pages of pattern, read back), `etest yes <sector> [count]` (erase 20h timing over count sectors, default 16, D8h only on 64 KB blocks wholly behind C:, and page-program timing), `async yes <sector> [64]` (start an erase and run a PSRAM pattern test while the NOR is busy), `reprog yes <sector>` (program one page repeatedly, 1->0 only), `wtest1 yes <sector>` (status registers before/after, path check PIO against bit-banged before any write, driver erase + 16 page programs of 256 bytes in one transaction each, tPP, the interrupt-off window). No command writes a status register. The start check and `n id` accept exactly the chips the firmware supports (`ru_nor_id_reason`, `nor_policy.h`): no NOR is the note "no NOR flash (optional)", an unsupported ID or a failed read check is red 2x |
 | `f` | program flash (U5, drive B: preparation): `id` (JEDEC ID, read only); `etest yes [n]` (4 KB erase timing over n sectors, default 32), `prog yes [n]` (page program timing), `reprog yes` (32-byte records + done bytes re-programmed into one page), `clean yes` (erase the test area and the B: header sector: B: is blank afterwards and the next start prepares it again); writes only the test area 1C0000h-1FEFFFh (above every firmware image, below the settings sector) - **this lies inside the drive B: area (13F000h-1FEFFFh, U5): the writing `f` commands destroy drive B:** (DOS must `FORMAT B:` again, or run `f clean yes` so that the next start re-prepares B:); each through `flash_safe_execute`; reports the ROM call (`inner`), the whole call (`outer`), its overhead (`lock`) and how long core 1 stood still (`c1`, a core-1 loop started by the first `f` command) |
 | `r` | DS3231 on I2C1 GP10/GP11 (U6a): (no arg) pin levels (idle `1 1`), bus scan (`68h`, a module EEPROM at `57h`), probe, time + status, control/status bits, temperature, the time of every transfer and the I2C counters (read only) \| `regs` (the 19 registers 00h-12h in hex = the host runner's `--rtc` text form, decoded) \| `set yes YYYY-MM-DD HH:MM:SS` (writes the time, 24 h, clears OSF/EOSC, reads it back). The I2C divider follows `c 200\|252` |
 | `u` | UART0 (CH340): `baud <N>` \| `tx <bytes> <seed>` \| `rx <bytes> <seed> <ms>` \| `echo <s>` |
@@ -205,10 +206,19 @@ py tools/uartctl.py selftest                                 # no board needed
 
 - Clock 200 and 252 MHz, both at 1.15 V (`c 200|252` switches at run time); chip 33-37 C, 37.2 C after a 30 min
   PSRAM soak at 252 MHz (no heat sink).
-- PSRAM APS6404L (ID 0D 5D), QPI: 200 MHz N 7 = 28.57 MHz, 10.88 MB/s write / 9.91 MB/s read; 252 MHz N 8 = 31.5 MHz,
-  12.44 / 11.26 MB/s. `p test` 8 MB 0 errors at both clocks, `p soak 30` at 252 MHz: 300 x 8 MB, 0 errors.
-- NOR W25Q128FV (EF 40 18), QPI 4-4-4: 33.3 MHz (200) / 31.5 MHz (252), read 10.12 / 10.47 MB/s; `n bus 100` 0 errors;
-  erase 4 KB 88-90 ms, page program 626 us.
+- Memory bus, 1-bit SPI through the PIO program (2026-12-22, 252 MHz): PSRAM APS6404L (ID 0D 5D) error-free sample
+  window (synchronisers on, 64 KB) N 5 d 3..7, N 4 d 4..7, N 6 d 3..8; NOR W25Q128FV (EF 40 18) over all of C: (CRC)
+  N 5 d 3..7, N 4 d 4..7. Chosen: **N 5 = 50.4 MHz, d 5** for both chips (N 4 = 63 MHz is still error-free: reserve);
+  200 MHz build: N 4 = 50 MHz, d 5 (window 4..6).
+- PSRAM at N 5: 8 MB pattern 0 errors, 4.40 MB/s write / 4.33 MB/s read (8.36 SCK clocks per byte with the header);
+  N 4: 5.23 / 5.15, N 6: 3.02 / 2.90. 10 min soak: 71 x 8 MB, 0 errors.
+- NOR at N 5: read 5.23 MB/s (N 4: 6.63); PSRAM and NOR alternating, 100 passes: 0 errors; page program 256 bytes in
+  one transaction, tPP 370 us, erase 4 KB 87 ms, status registers unchanged.
+- GP5/GP6 as inputs instead of driven high (author's board, 10 kOhm pull-ups on pins 3/7): 0 errors (PSRAM 8 MB, NOR
+  4 MB); the firmware drives them high anyway.
+- The RP2040's SPI0 block on the same pins (GP2/GP3/GP4 are SPI0 pins) was measured as an alternative: 63 MHz failed,
+  42 MHz worked at 2.62 / 2.52 MB/s (NOR read 3.61 MB/s). The PIO program was chosen: its sample point is adjustable
+  (SPI0 samples at a fixed point) and it reaches 50.4 MHz.
 - CH340C line: 921600 baud 90.0 / 81.3 / 69.9 KB/s (Pico->PC / PC->Pico / echo) and 1500000 baud 146.5 / 120.2 / 100.0 KB/s,
   10 MB each, 0 errors; 2 Mbaud and above lose bytes inside the CH340C. The terminal runs at a fixed **921600** baud (1.5 Mbaud was measured only).
 - USB mounts ~200 ms after start; no USB drop after reset/flash (10/10 watchdog resets).
@@ -386,27 +396,40 @@ hint "graphics mode N not supported"), BIOS banner "RP2AT-UART BIOS". Third-part
   nothing changed"); F10 again only tries once more after another key or a change. The build checks that the firmware ends at
   least 384 KB below the sector. Host runner: the block lives in the `--settings` file.
 - **System Configuration** box before every boot: Processor, Base/Ext. Memory, Display (`CGA (text only)`), Floppy A:,
-  Floppy B:, Hard Disk C:, Boot Order, QSPI Speed (`Normal` / `Safe` / `Safe (auto)`), PSRAM Clock, NOR Flash
-  (`W25Q128 16 MB QPI` with the mode `SPI` / `QUAD` / `QPI`, or the JEDEC ID; `not found`; the NOR SCK is in the start
-  line only), RTC.
+  Floppy B:, Hard Disk C:, Boot Order, PSRAM (`8 MB SPI 50.40 MHz`: size and SCK of the bus; `-` without PSRAM
+  information), NOR Flash (`W25Q128 16 MB`, or the JEDEC ID and the size; `not found`, `not supported`, `read check
+  failed`, `init failed`), RTC.
 - **Beep:** every POST and every BEL (`ECHO ^G`) programs a ~0.1 s 896 Hz tone; the board shows it as a white LED flash
   (setting Speaker LED).
 
-### QSPI speed (build option)
+### Memory bus
 
-For self-built boards on plug-in wiring the PSRAM/NOR bus may not reach the default timing. `RP2ATU_QSPI_SPEED`
-(cmake cache variable, PSRAM and NOR together):
+PSRAM and NOR share one 1-bit SPI bus (mode 0, MSB first): SCK GP2, MOSI GP3, MISO GP4, CS1 GP1 (PSRAM), CS2 GP7 (NOR),
+both chip selects driven by software. One PIO state machine on pio0 runs the program of `rp2atu/psram/spi_prog.h` for
+both chips (`src/hw/spi_bus.c`): period N system clocks per SCK, read sample slot d (in system clocks), MISO input
+synchroniser on or bypassed. The program is loaded once and rebuilt only for another timing. The timing comes from
+the clock plan (`clock_plan.c`): 252 MHz N 5 d 5 = 50.4 MHz, 200 MHz N 4 d 5 = 50 MHz, synchronisers on. There are no
+speed levels and no fallback: a failing PSRAM self-test is red 1 (`[exit 98]` in the test firmware), a failing NOR read
+check is "C: off".
 
-| Value | Behaviour |
-|---|---|
-| `auto` (default) | start at normal; if the start-up PSRAM self-test fails, test once more at safe and run with safe when that passes |
-| `normal` | 252 MHz: PSRAM 31.5 MHz (N 8, d 5) |
-| `safe` | about half the SCK: PSRAM 15.75 MHz (N 16, d 7), NOR N 16, d 11 (200 MHz build: 14.29 MHz) |
-
-A fallback shows as the status LED blinking **orange 3 times**, the start line `RP2ATU: QSPI safe (fallback)` and the box line
-`QSPI Speed : Safe (auto)`. Safe costs no measurable speed (the cache hits 99.7 %). If even safe fails the start ends with
-the red PSRAM code (`[exit 98]` in the test firmware). To force it: `cmake -DRP2ATU_QSPI_SPEED=safe` (delete `build/` or
-re-run cmake), then build and flash. Without a NOR flash the system runs with A: only.
+- **Transactions** (`ru_bus_xfer`, in RAM): CS low, header and data out, data in, CS high, with interrupts off over the
+  whole window and no calls inside it (`cmake/spi_guard.cmake` checks the disassembly after every link). PSRAM: reads
+  0Bh (one dummy byte), writes 02h, nothing else; the burst is the largest power of two up to 64 bytes whose
+  transaction stays within 7 us (tCEM 8 us); at 50.4 MHz that is 32 bytes = one cache line. NOR: reads 0Bh at most
+  16 us with interrupts off (83 data bytes at 252 MHz), writes at most 48 us (a 256-byte page program in one
+  transaction takes about 42 us); the bus refuses a transaction beyond its budget.
+- **Bit-banged path** (about 1 MHz, `ru_bus_bb_xfer`): PSRAM reset 66h/99h and ID 9Fh at the start, the NOR read check,
+  the bench diagnosis.
+- **One context:** every bus call runs on core 0 in thread mode; a call from core 1 or an exception handler panics
+  (there is no lock).
+- **GP5/GP6** are SIO outputs driven high (2 mA) from the first bus call on and never low. Boards wired for 1.0 have
+  pins 3 and 7 of both chips there (/WP and /HOLD of the NOR); high keeps them inactive. Boards wired for 1-bit SPI tie
+  those pins to 3V3 and leave GP5/GP6 open. Both work with the same firmware.
+- **Update from 1.0 without a power cycle:** the 1.0 firmware leaves the chips in their 4-bit mode, and only a
+  power cycle ends it; this firmware sends no command to leave it. Such a chip answers an implausible ID: PSRAM ->
+  `RP2ATU: PSRAM: no answer (ID xx xx) - power the board off and on once` + red 1, NOR -> `RP2ATU: NOR none (...)`,
+  C: off. With GP5/GP6 high every byte such a chip receives is CCh or above, none of them a write command, so nothing is
+  changed. Loading with BOOT + plugging in is a power cycle anyway.
 
 ### Status LED
 
@@ -416,12 +439,12 @@ re-run cmake), then build and flash. Without a NOR flash the system runs with A:
 | dark | running, nothing to show |
 | blue (at least 30 ms) | drive access (INT 13h) |
 | white (at least 50 ms) | PC speaker tone (not with Speaker LED `Off`) |
-| orange | alert/warning (3 blinks = QSPI fallback) |
+| orange | alert blink code (bench firmware only, e.g. 1 blink = USB not enumerated) |
 | red | fatal: 1 blink PSRAM, 2 NOR, 4 init error |
 
 ## Hard disk C: (U3)
 
-C: is a hard disk (FAT, MBR, 16 heads) that lives in the NOR flash on the QSPI bus. Without a supported NOR the machine runs
+C: is a hard disk (FAT, MBR, 16 heads) that lives in the NOR flash on the shared SPI bus. Without a supported NOR the machine runs
 with A: only, as before. DOS sector n sits at a fixed NOR address (direct mapping, no wear levelling); writes go through a
 256 x 4 KB write-back cache in the PSRAM and are written back in small steps through a journal, so every 4 KB sector is
 either old or new after a power loss. A power cut in the middle of a longer write can still leave the FAT inconsistent
@@ -433,12 +456,13 @@ either old or new after a power loss. A power cut in the middle of a longer writ
 | 8 MB (17h, e.g. W25Q64) | 7.88 MiB (16 x 16 x 63) |
 | 4 MB (16h, e.g. W25Q32) | 3.75 MiB (15 x 16 x 32) |
 
-**Supported NOR chips:** 3-byte addressing only (4, 8, 16 MB), command set 9Fh/EBh/02h/32h/20h/D8h/05h/35h. QPI (4-4-4) is
-used where the chip has it (W25Q128FV/FW), else 1-4-4 reads. The quad-enable (QE) bit is set once for Winbond (EFh) and
-GigaDevice (C8h) chips when it is missing (box note "NOR: QE bit set (one-time)"); other makers run quad only if QE is already
-set, else single-bit. At the start a read check (SFDP signature when present AND the header sector compared with a slow bit-banged read; start line "read check ok (SFDP + compare)") runs on
-the chosen QSPI level; if it fails at normal, `auto` moves PSRAM and NOR together to safe (see "QSPI speed"); if it fails at
-safe, C: stays off. Only the W25Q128FV was tested for re-programming a page (the journal needs it).
+**Supported NOR chips:** 3-byte addressing only (4, 8, 16 MB), plain 1-bit SPI: 9Fh (ID), 0Bh (read, one dummy
+byte), 02h (page program, up to 256 bytes in one transaction), 20h/D8h (erase), 05h (status), 5Ah (SFDP), 66h/99h and
+ABh at the start. No status register is ever written; /WP and /HOLD must be high (pins 3 and 7 at 3V3, or GP5/GP6 on
+boards wired for 1.0). At the start a read check (SFDP signature when present AND the header sector read twice over
+the bus compared with a slow bit-banged read; start line "read check ok (SFDP + compare)") decides; if it fails, C:
+stays off (A: only) and nothing is written. Only the W25Q128FV was tested for re-programming a page (the journal needs
+it).
 
 **LED rule:** blue steady = C: has unsaved data (cache lines or an open journal record); **dark = safe to power off** (at
 the DOS prompt, without a write cache in the guest). Unplugging the board or flashing over USB while the LED is blue is a power
@@ -468,8 +492,9 @@ until the erase is repeated from the setup.
 
 **Box texts (Hard Disk C:):** `15.75 MB` (ready), `15.75 MB (empty)` (nothing written yet), `Off`, `none (no NOR)`,
 `not supported` (unsupported NOR ID or failed read check), `incompatible format` (valid header with another
-version/geometry; C: is not attached, repair via Setup "Erase C:"), `erase interrupted`. The console shows the NOR mode in the
-start line (`NOR 4-4-4 QPI`) and a statistics line per sync pass (`RP2ATU: C: synced ...`, with the longest sync step, the
+version/geometry; C: is not attached, repair via Setup "Erase C:"), `erase interrupted`. The console shows the NOR ID, size, bus
+clock and read check in its start line (`RP2ATU: NOR ID EF 40 18, 16384 KB, SPI 50.40 MHz, read check ok (SFDP +
+compare)`) and a statistics line per sync pass (`RP2ATU: C: synced ...`, with the longest sync step, the
 longest BUSY wait and the core-0 stack high-water mark).
 
 **Measured (2026-12-20, RP2040-Zero, W25Q128FV):** erase 4 KB (20h) 84-100 ms (avg 88), 64 KB (D8h) 156-227 ms, page program
@@ -556,7 +581,7 @@ are dropped). `FORMAT B:` works. Own programs (GW-BASIC `SAVE`, EDIT) go here be
    with **Esc** in the terminal (when the PC has not ejected: "The PC has not ejected B:. Disconnect anyway? (Y/N)"). The system then saves ("Saving B: n blocks
    left") and **restarts** (every hand-over ends with a restart; DOS never sees changes without it).
 
-**Speed:** C: written over existing data runs at about 20 KB/s (erase-bound, as in U3), into free space much faster (about 3 MB in 30-60 s measured). For a full
+**Speed:** C: written over existing data runs at about 10-20 KB/s (erase-bound, as in U3), into free space much faster (about 3 MB in 30-60 s measured). For a full
 C: restore do **Setup -> Erase C:** first, then write the image. Reading ran at about 574 KB/s in a first probe (XIP direct, no PSRAM hand-over). B: is copied through the PSRAM at full USB speed and written back
 at the end (only changed 4 KB sectors).
 
@@ -611,8 +636,8 @@ of these components (kernel, FreeCOM, FORMAT, SYS, FDISK, MEM, EDIT, CHKDSK - li
 asset, see "Making a release").
 
 **Machine:** core 0 runs the 252 MHz / 1.15 V emulation (`-DRP2ATU_EMU_SYS_KHZ=252000`, `200000` possible - not measured on the board), 80286 AT, guest
-memory 640 KB + 6144 KB behind a 64 KB / 32-byte-line / 2-way cache on the PSRAM (QPI 31.5 MHz). A self-test of the PSRAM
-(256 KB, ~512 ms) runs at start. Guest address = PSRAM address for 0-9FFFFh and 100000h-6FFFFFh; 700000h-7FFFFFh is the
+memory 640 KB + 6144 KB behind a 64 KB / 32-byte-line / 2-way cache on the PSRAM (1-bit SPI 50.4 MHz, burst = one 32-byte line). A
+self-test of the PSRAM (256 KB; its time is in the start line) runs at start. Guest address = PSRAM address for 0-9FFFFh and 100000h-6FFFFFh; 700000h-7FFFFFh is the
 C: sector cache (U3). Guest time follows the wall clock. Core 1 does the terminal (UART0 921600, TX by DMA, at most 1843 bytes
 per 20 ms), USB-CDC and WFE idle.
 
@@ -633,13 +658,10 @@ LED code 4. Otherwise `[exit 0]` = all PCTEST groups passed.
 **Build options:** `RP2ATU_EMU_SYS_KHZ` (emulation clock, set once at start); `RP2ATU_CACHE_HIT_COUNT` (default ON, counts
 cache hits for the statistics, costs ~0.9 %); `RP2ATU_PCPROF` (PC sampling profile; map the samples to functions with
 `py tools/pcprof_map.py` and the ELF of that build).
-`RP2ATU_QSPI_SPEED` = `auto` (default) \| `normal` \| `safe` (U2): PSRAM/NOR timing level; `auto` runs normal and, if the
-start-up PSRAM self-test fails, tests once more at safe (about half the SCK) - passing there runs with safe, start line
-`RP2ATU: QSPI safe (fallback)`, LED orange code 3. `RP2ATU_QSPI_FAIL_NORMAL=ON` (probe) makes the normal self-test fail.
 `RP2ATU_TEST_HDD=ON` lets `rp2atu_test` open C: (default OFF: the test firmware never writes the NOR).
 `RP2ATU_TEST_RTC_WRITE=ON` lets `rp2atu_test` write the DS3231 (default OFF: it only reads the clock, see "Battery clock").
-`RP2ATU_NOR_PROBE=off|absent|unsupported|readfail|readfail_normal` (probe) fakes the NOR start: no ID, unsupported ID, read check
-failing at every level / only at normal.
+`RP2ATU_NOR_PROBE=off|absent|unsupported|readfail` (probe, `rp2atu_test` only) fakes the NOR start: no ID, unsupported ID,
+failing read check.
 The start also reads the NOR's JEDEC ID (read only; no NOR is no error, line `RP2ATU: NOR none (...)`).
 
 ### Battery clock DS3231 (U6a)
@@ -697,6 +719,8 @@ on the CDC. Counters (ELF symbols, readable over SWD on a board that has it): `r
 
 ### Measured results (U1, 2026-12-20)
 
+Measured with the 4-bit memory bus of version 1.0; the 1-bit SPI bus of 1.1.0 is compared below.
+
 | Item | Value |
 |---|---|
 | First board run | PCTEST FAIL=0, `[exit 0]`; final 10/10 reboots `[exit 0]` |
@@ -709,6 +733,27 @@ Tried and dropped: fixed cache geometry (+0.3 %), tag-only fast path (+0.6 %), P
 lines (CPUBENCH 0, run average +1.4 %). Kept: `-O3` for the core (+3.9 % over `-O2`). Profile: `cpu_run` 44 % (per-instruction
 preamble ~37 %, a later performance stage), `cpu_alu16` 6.4 %, `cpu_window_refill` 4.5 %.
 
+### Measured results (1.1.0, 1-bit SPI bus, 2026-12-22)
+
+Same board, 252 MHz, `rp2atu_test` (hit counting on) with 1.0.0 (4-bit bus) and 1.1.0 (1-bit SPI, 50.4 MHz):
+
+| Item | 1.0.0 (4-bit) | 1.1.0 (1-bit SPI) |
+|---|---|---|
+| CPUBENCH | 65 331 loops/s | 65 689 loops/s (~0.74 MIPS) |
+| run avg | 3 403 287 cycles/s | 3 385 854 cycles/s (-0.5 %) |
+| Cache hit rate | 99.7 % | 99.7 % |
+| Guest time of the test run | 10.905 s | 10.905 s |
+| PCTEST / PSRAM errors | FAIL=0 / 0 | FAIL=0 / 0 |
+| NOR read (bench) | 10.76 MB/s | 5.23 MB/s |
+
+The CPU speed is unchanged (the cache hides the bus); reading drive C: is about half as fast. Writing to C: over
+existing data stays erase-bound: 1 MB took about 90 s (about 11-20 KB/s, as with 1.0). Cold start, power cut while idle,
+`CHKDSK`, `DIR /S`, copying a 1 MB file from C: to `NUL`, writing and comparing (`FC`) 1 MB on C: across a restart and
+178 KB on B: all passed. Hardware check at 200 MHz (bench clock, 50 MHz SCK): `p test 8` 0 errors, 4.31 / 4.15 MB/s
+(write / read); `n speed 4` 4.59 MB/s; `n bus 100` 0 errors, longest interrupts-off window 15 us; `p soak 5` 31 x 8 MB,
+0 errors. An update from 1.0 with picotool and no power cycle gave red 1 (PSRAM still in its 4-bit mode) and an empty
+terminal; unplugging both USB cables once fixed it, nothing was written.
+
 ## History
 
 The comments in the sources name the development stage (and its "task n") in which a part was added or changed:
@@ -718,10 +763,11 @@ The comments in the sources name the development stage (and its "task n") in whi
 | U0 | hardware set-up and measurements: PSRAM, NOR, CH340 line, system clock, status LED (bench firmware) |
 | H1 | the AT machine (80286, CGA text card, own BIOS) on the host, screen as a VT/ANSI stream (host runner) |
 | U1 | the machine on the board: firmwares `rp2atu` and `rp2atu_test`, PSRAM cache, terminal on core 1 |
-| U2 | BIOS setup page, box "System Configuration", QSPI speed levels, LED meanings |
+| U2 | BIOS setup page, box "System Configuration", memory bus speed levels (removed in 1.1.0), LED meanings |
 | U2b | boot floppy A: with FreeDOS, GW-BASIC, HELLO and KLOTZ |
 | U3 | hard disk C: in the NOR flash (direct mapping + journal, write-back cache in the PSRAM) |
 | U4 | remote control over the CDC console (`screen`, `keys`, `setup`, `reset`), Ctrl+] `s` |
 | U5 | drive B: in the program flash, USB hand-over of B:/C: to the PC, watchdog with crash records |
 | U6 | battery clock DS3231 (U6a) |
 | T | terminal keys: xterm and PuTTY forms, held modifiers |
+| S | PSRAM and NOR on a plain 1-bit SPI bus (one PIO program, no speed levels, GP5/GP6 reserved), version 1.1.0 |

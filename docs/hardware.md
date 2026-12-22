@@ -14,7 +14,8 @@ Contents:
 - [Step 3: first start](#step-3-first-start)
 - [Option A: real-time clock](#option-a-real-time-clock)
 - [Option B: hard disk C:](#option-b-hard-disk-c)
-- [Short wires and the "safe" speed](#short-wires-and-the-safe-speed)
+- [Short wires](#short-wires)
+- [Boards wired for 1.0 (QPI)](#boards-wired-for-10-qpi)
 - [Pin overview](#pin-overview)
 - [Power supply](#power-supply)
 - [The author's board](#the-authors-board)
@@ -32,9 +33,9 @@ A breadboard set-up with modules works the same way.*
 | Breadboard and jumper wires | - | Keep the wires to the PSRAM and the NOR flash short. |
 | CH340 USB-serial adapter | 3.3 V level | Required. A CH340G, CH340C or CH340E adapter with a 3.3 V / 5 V jumper or switch. Tested: CH340C. Other adapters were not tested at 921 600 baud. |
 | DS3231 real-time clock module | - | Optional. The common board with a coin cell holder. Use a CR2032 cell (see [Option A](#option-a-real-time-clock)). |
-| NOR flash W25Q32, W25Q64 or W25Q128 (JV, FV or FW) | 4, 8 or 16 MB, SOP-8 | Optional: holds the hard disk C:. Chips up to 16 MB (3-byte addresses). The firmware uses QPI mode (4-4-4) where the chip has it (W25Q128FV/FW), otherwise quad reads (1-4-4). Tested: W25Q128FV. On a SOP-8 adapter or as a module. |
+| NOR flash W25Q32, W25Q64 or W25Q128 (JV, FV or FW) | 4, 8 or 16 MB, SOP-8 | Optional: holds the hard disk C:. Chips up to 16 MB (3-byte addresses), used in plain 1-bit SPI mode. Tested: W25Q128FV. On a SOP-8 adapter or as a module; modules that tie /WP and /HOLD to VCC are fine. |
 | PSRAM APS6404L-3SQR | 8 MB, SOP-8 | Required: the memory of the emulated PC. On a SOP-8-to-DIP adapter or as a PSRAM module. The pin-compatible ESP-PSRAM64H and LY68L6400 were not tested. |
-| Pull-up resistors | 10 kΩ | 3 pieces: CS1 (GP1), SIO2 (GP5), SIO3 (GP6). With the NOR flash one more: CS2 (GP7). Not needed where the module already has them. |
+| Pull-up resistors | 10 kΩ | 1 piece: CS1 (GP1). With the NOR flash one more: CS2 (GP7). Not needed where the module already has them. |
 | Pull-up resistors | 4.7 kΩ | 2 pieces for the clock module (SDA GP10, SCL GP11). The common DS3231 module already has them. |
 | Waveshare RP2040-Zero | 2 MB flash | Required: runs the emulated PC. Its RGB LED (GP16) is the status LED. |
 | USB cables | - | One USB-C cable for the Zero (power and firmware), one cable for the USB-serial adapter. |
@@ -48,7 +49,8 @@ You also need your computer with a terminal program (PuTTY on Windows, picocom o
 ## Step 1: the minimal set-up
 
 Put the Zero and the PSRAM on the breadboard. Then connect the wires in the order of the table: first 3V3 and GND,
-then the six bus wires, then the three wires of the USB-serial adapter.
+then the four bus wires, then the three wires of the USB-serial adapter. Last, connect pins 3 and 7 of the PSRAM
+straight to 3V3 (the short red ties in the picture).
 
 The Zero's pin names (GP0, GP1, ..., 3V3, GND) are printed on the board next to its pins, and the picture shows them in
 the same places, seen from the top with the USB-C socket up. Waveshare's
@@ -68,37 +70,42 @@ This is all the emulated PC needs: the Zero, the 8 MB PSRAM (its memory) and a U
 | 2 | black | GND | ground | PSRAM: GND / VSS (pin 4) | - |
 | 3 | orange | GP1 | CS (chip select, active low) | PSRAM: CS / CE# (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
 | 4 | gold | GP2 | SCLK (clock) | PSRAM: SCLK (pin 6) | - |
-| 5 | green | GP3 | SIO0 (data 0) | PSRAM: SIO0 / SI (pin 5) | - |
-| 6 | blue | GP4 | SIO1 (data 1) | PSRAM: SIO1 / SO (pin 2) | - |
-| 7 | purple | GP5 | SIO2 (data 2) | PSRAM: SIO2 (pin 3) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
-| 8 | brown | GP6 | SIO3 (data 3) | PSRAM: SIO3 (pin 7) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
-| 9 | teal | GP12 | UART0 TX: Zero sends -> adapter RXD | USB-serial adapter: RXD | - |
-| 10 | magenta | GP13 | UART0 RX: Zero receives <- adapter TXD | USB-serial adapter: TXD | - |
-| 11 | black | GND | ground (common with the Zero) | USB-serial adapter: GND | - |
+| 5 | green | GP3 | MOSI (data from the Zero to the chip) | PSRAM: SI / SIO0 (pin 5) | - |
+| 6 | blue | GP4 | MISO (data from the chip to the Zero) | PSRAM: SO / SIO1 (pin 2) | - |
+| 7 | teal | GP12 | UART0 TX: Zero sends -> adapter RXD | USB-serial adapter: RXD | - |
+| 8 | magenta | GP13 | UART0 RX: Zero receives <- adapter TXD | USB-serial adapter: TXD | - |
+| 9 | black | GND | ground (common with the Zero) | USB-serial adapter: GND | - |
 
-Not connected: the adapter's VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.
+Not connected: GP5 and GP6 of the Zero (reserved - the firmware drives them high), the adapter's VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.
+
+**Pins tied to 3V3**
+
+Connect these chip pins straight to 3V3 (no resistor, no wire to the Zero):
+
+| Chip pin | Connect to | Why | On the author's board |
+|---|---|---|---|
+| PSRAM: SIO2 (pin 3) | 3V3 | not used in 1-bit SPI mode; tied high so that it does not float | pin 3 on GP5, 10 kΩ R6 to 3V3 |
+| PSRAM: SIO3 (pin 7) | 3V3 | not used in 1-bit SPI mode; tied high so that it does not float | pin 7 on GP6, 10 kΩ R2 to 3V3 |
 
 **Pull-up resistors**
 
 | Line | Pull-up | Why | On the author's board |
 |---|---|---|---|
 | CS1 (GP1) | 10 kΩ pull-up to 3V3 | keeps the PSRAM switched off while the Zero starts and while the other chip on the bus talks | R3 |
-| SIO2 (GP5) | 10 kΩ pull-up to 3V3 | keeps SIO2 (/WP on a flash chip) high while nobody drives it | R6 |
-| SIO3 (GP6) | 10 kΩ pull-up to 3V3 | keeps SIO3 (/HOLD on a flash chip) high while nobody drives it | R2 |
 
-CS must be high while the Zero starts, otherwise the PSRAM may listen to the bus by mistake. SIO2 and SIO3 are the /WP and /HOLD pins of a flash chip; the pull-ups keep them inactive while no chip drives the lines. One pull-up per line is enough, even with a second chip on the bus. Many modules already have these resistors - check your module; if it has none, add them.
+CS must be high while the Zero starts, otherwise the PSRAM may listen to the bus by mistake. SCLK, MOSI and MISO need no pull-up. Many modules already have these resistors - check your module; if it has none, add them.
 
 **Power**
 
 - The Zero gets its power from its USB-C socket (the same cable is used to load the firmware).
-- The Zero's 3V3 pin feeds the PSRAM. The pull-up resistors go to the same 3V3.
+- The Zero's 3V3 pin feeds the PSRAM. The pull-up resistor and pins 3 and 7 of the chip go to the same 3V3.
 - A 100 nF capacitor between VCC and GND, close to the chip (many modules already have one; otherwise add it).
 - All GND pins are connected together (Zero, PSRAM, adapter).
 - Do not connect the adapter's VCC, 5V or 3V3 pin: the adapter gets its power from your computer.
 
 **Check your module**
 
-- **PSRAM module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SIO0 = SI = DI = IO0, SIO1 = SO = DO = IO1, SIO2 = WP = /WP = IO2, SIO3 = HOLD = /HOLD = IO3. The pin numbers in the table are the pins of the SOP-8 chip. Tested: APS6404L-3SQR. Pin-compatible ESP-PSRAM64H and LY68L6400: not tested. Check whether the module already has the pull-ups (10 kΩ on CS, SIO2, SIO3) and the 100 nF capacitor - otherwise add them.
+- **PSRAM module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SI = DI = SIO0 = IO0 (MOSI, data into the chip), SO = DO = SIO1 = IO1 (MISO, data out of the chip), /WP = WP = SIO2 = IO2 (pin 3), /HOLD = HOLD = SIO3 = IO3 (pin 7). The pin numbers in the table are the pins of the SOP-8 chip. Tested: APS6404L-3SQR. Pin-compatible ESP-PSRAM64H and LY68L6400: not tested. Check whether the module already has the pull-up (10 kΩ on CS) and the 100 nF capacitor - otherwise add them. If the module already connects pins 3 and 7 to VCC, leave them as they are.
 - **USB-serial adapter:** Any CH340 adapter (CH340G, CH340C, CH340E) with a 3.3 V / 5 V jumper or switch: set it to 3.3 V. TXD and RXD are named from the adapter's point of view: the adapter's TXD goes to the Zero's RX (GP13), its RXD to the Zero's TX (GP12) - the lines cross. DTR, RTS and CTS stay unconnected.
 
 <!-- wiring-minimal: end -->
@@ -112,7 +119,8 @@ Unplug everything. Then go through this list:
 - [ ] The adapter's TXD goes to GP13, its RXD to GP12 (the lines cross).
 - [ ] The PSRAM's VCC goes to the Zero's **3V3** pin, not to 5V.
 - [ ] GND of the Zero, the PSRAM and the adapter are connected.
-- [ ] The pull-up resistors sit on CS (GP1), SIO2 (GP5) and SIO3 (GP6), on the module or on the breadboard.
+- [ ] The pull-up resistor sits on CS (GP1), on the module or on the breadboard.
+- [ ] Pins 3 and 7 of the PSRAM go to 3V3. GP5 and GP6 of the Zero are not connected.
 - [ ] The 100 nF capacitor sits between VCC and GND of the PSRAM.
 - [ ] No two neighbouring wires touch, no bare wire ends stick out.
 - [ ] Each wire goes to the pin *name* in the table. The pin order on your module may differ from the picture.
@@ -134,8 +142,7 @@ Watch the status LED on the Zero:
 | yellow | the firmware starts |
 | dark | running - the terminal shows the emulated PC starting |
 | blue flashes | a drive is read (normal during the start) |
-| orange, 3 blinks, pause, again | running, but the memory bus did not work at full speed - see [below](#short-wires-and-the-safe-speed) |
-| red, 1 blink, pause, again | the PSRAM does not work: check the wiring of step 1 |
+| red, 1 blink, pause, again | the PSRAM does not work: check the wiring of step 1 (see [troubleshooting.md](troubleshooting.md#the-status-led-blinks-red)) |
 | red, 4 blinks, pause, again | another start-up error |
 
 All LED colours are explained in [using.md](using.md#status-led). When the terminal shows the box "System
@@ -190,7 +197,8 @@ Connect the module **before** you power the Zero: the firmware looks for it only
 **Unplug the Zero first** (wait until the status LED is dark), then add the wires.
 
 A NOR flash chip gives the emulated PC a hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It shares the bus with
-the PSRAM: five wires go to the same Zero pins as the PSRAM wires, only the chip select is new (GP7).
+the PSRAM: three wires (SCLK, MOSI, MISO) go to the same Zero pins as the PSRAM wires, only the chip select is new (GP7).
+Pins 3 and 7 of the NOR flash go straight to 3V3, like those of the PSRAM.
 
 ![Wiring diagram B: NOR flash for drive C:](images/wiring-nor.svg)
 
@@ -198,57 +206,71 @@ the PSRAM: five wires go to the same Zero pins as the PSRAM wires, only the chip
 
 ### Diagram B: hard disk C: (SPI NOR flash)
 
-Optional. A NOR flash chip holds hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It sits on the same bus as the PSRAM: SCLK and SIO0-SIO3 go to both chips, only the chip select is separate (GP7). Keep the PSRAM wiring of step 1 as it is.
+Optional. A NOR flash chip holds hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It sits on the same bus as the PSRAM: SCLK, MOSI and MISO go to both chips, only the chip select is separate (GP7). Keep the PSRAM wiring of step 1 as it is.
 
 | # | Wire | RP2040-Zero | Signal | Module pin | Pull-up |
 |---|---|---|---|---|---|
 | 1 | red | 3V3 | 3.3 V supply | NOR flash: VCC (pin 8) | - |
 | 2 | black | GND | ground | NOR flash: GND (pin 4) | - |
 | 3 | gold | GP2 | SCLK (clock); shared with the PSRAM: second wire on the same Zero pin | NOR flash: CLK (pin 6) | - |
-| 4 | green | GP3 | SIO0 (data 0); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DI / IO0 (pin 5) | - |
-| 5 | blue | GP4 | SIO1 (data 1); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DO / IO1 (pin 2) | - |
-| 6 | purple | GP5 | SIO2 (data 2); shared with the PSRAM: second wire on the same Zero pin | NOR flash: /WP / IO2 (pin 3) | 10 kΩ pull-up to 3V3 (from step 1) |
-| 7 | brown | GP6 | SIO3 (data 3); shared with the PSRAM: second wire on the same Zero pin | NOR flash: /HOLD / IO3 (pin 7) | 10 kΩ pull-up to 3V3 (from step 1) |
-| 8 | pink | GP7 | CS2 (chip select of the NOR, active low); new line, only to the NOR | NOR flash: /CS (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
+| 4 | green | GP3 | MOSI (data from the Zero to the chip); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DI / IO0 (pin 5) | - |
+| 5 | blue | GP4 | MISO (data from the chip to the Zero); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DO / IO1 (pin 2) | - |
+| 6 | pink | GP7 | CS2 (chip select of the NOR, active low); new line, only to the NOR | NOR flash: /CS (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
 
-Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash.
+Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash, GP5 and GP6 stay unconnected.
+
+**Pins tied to 3V3**
+
+Connect these chip pins straight to 3V3 (no resistor, no wire to the Zero):
+
+| Chip pin | Connect to | Why | On the author's board |
+|---|---|---|---|
+| NOR flash: /WP / IO2 (pin 3) | 3V3 | write protect, active low: a low level blocks writes to the status registers | pin 3 on GP5, 10 kΩ R6 to 3V3 |
+| NOR flash: /HOLD / IO3 (pin 7) | 3V3 | hold, active low: a low level pauses the chip | pin 7 on GP6, 10 kΩ R2 to 3V3 |
 
 **Pull-up resistors**
 
 | Line | Pull-up | Why | On the author's board |
 |---|---|---|---|
-| SIO2 (GP5) | 10 kΩ pull-up to 3V3 (from step 1) | already fitted in step 1 (one pull-up per bus line serves both chips) | R6 |
-| SIO3 (GP6) | 10 kΩ pull-up to 3V3 (from step 1) | already fitted in step 1 (one pull-up per bus line serves both chips) | R2 |
 | CS2 (GP7) | 10 kΩ pull-up to 3V3 | keeps the NOR switched off while the Zero starts and while the PSRAM talks | R7 |
 
-CS2 needs its own 10 kΩ pull-up to 3V3 (keeps the NOR switched off while the Zero starts and while the PSRAM talks). The pull-ups on SIO2 and SIO3 exist only once per bus: the ones from step 1 serve both chips, do not add a second pair (a module that brings its own is fine, too). Many modules already have these resistors - check your module; if it has none, add them.
+CS2 needs its own 10 kΩ pull-up to 3V3 (keeps the NOR switched off while the Zero starts and while the PSRAM talks). Many modules already have these resistors - check your module; if it has none, add them.
 
 **Power**
 
-- The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them).
+- The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them). Pins 3 and 7 of the chip go to the same 3V3.
 - A 100 nF capacitor between VCC and GND, close to the chip (many modules already have one; otherwise add it).
 
 **Check your module**
 
-- **NOR flash module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SIO0 = SI = DI = IO0, SIO1 = SO = DO = IO1, SIO2 = WP = /WP = IO2, SIO3 = HOLD = /HOLD = IO3. The pin numbers in the table are the pins of the SOP-8 chip. /WP and /HOLD must not be tied to VCC on the module - some W25Q modules do that; such a module cannot run in quad mode unless you cut that connection. Tested: W25Q128FV.
+- **NOR flash module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SI = DI = SIO0 = IO0 (MOSI, data into the chip), SO = DO = SIO1 = IO1 (MISO, data out of the chip), /WP = WP = SIO2 = IO2 (pin 3), /HOLD = HOLD = SIO3 = IO3 (pin 7). The pin numbers in the table are the pins of the SOP-8 chip. Modules that already tie /WP and /HOLD to VCC are fine as they are. Tested: W25Q128FV.
 
 <!-- wiring-nor: end -->
 
 The new hard disk is empty. How to prepare it: [Setting up drive C:](using.md#setting-up-drive-c).
 
-## Short wires and the "safe" speed
+## Short wires
 
-The PSRAM and the NOR flash talk to the Zero at more than 30 MHz. Long or loose wires can disturb this. Keep these
-wires short and the breadboard tidy.
+The PSRAM and the NOR flash talk to the Zero at about 50 MHz. Long or loose wires can disturb this. Keep these wires
+short and the breadboard tidy.
 
-The firmware checks the PSRAM (and the NOR flash, if there is one) at every start. If a check fails at full speed, it
-tries again at about half the speed ("safe"). If that works, the emulated PC runs normally, and you see:
+The firmware checks the PSRAM (and the NOR flash, if there is one) at every start:
 
-- the LED blinks **orange 3 times**, pauses, and repeats while nothing else is shown,
-- the box "System Configuration" shows `QSPI Speed : Safe (auto)`.
+- If the PSRAM check fails, the LED blinks red once (pause, again): check the wiring of step 1.
+- If the NOR flash check fails, the emulated PC starts without drive C: and the box "System Configuration" shows the
+  note `NOR: read check failed (C: off)`. Nothing on the chip is changed. Check the wiring of option B.
 
-The emulated PC is not noticeably slower at the safe speed. You can still try shorter wires. If even the safe speed fails, the
-LED blinks red once (pause, again): check the wiring.
+## Boards wired for 1.0 (QPI)
+
+Version 1.0 of the firmware ran the memory chips with four data lines (QPI). Its guide wired pins 3 and 7 of the PSRAM
+and the NOR flash to GP5 and GP6 of the Zero, each with a 10 kΩ pull-up to 3V3.
+
+**Such a board keeps working as it is - rewiring is optional.** The firmware drives GP5 and GP6 high, which has the
+same effect as tying pins 3 and 7 to 3V3. If you want to rewire anyway: remove the wires from GP5 and GP6, connect
+pins 3 and 7 of each chip straight to 3V3, and remove the two pull-ups on those lines (keep the ones on CS1 and CS2).
+
+After loading this firmware over 1.0, unplug the board once (every USB cable that powers it) if you did not unplug it
+to load the firmware (see [troubleshooting.md](troubleshooting.md#after-an-update-from-10)).
 
 ## Pin overview
 
@@ -257,8 +279,10 @@ All GPIOs the firmware uses:
 | Zero pin | Use |
 |---|---|
 | GP1 | PSRAM chip select (CS1) |
-| GP2 | QSPI clock (SCLK) - PSRAM and NOR flash |
-| GP3 - GP6 | QSPI data SIO0 - SIO3 - PSRAM and NOR flash |
+| GP2 | SPI clock (SCLK) - PSRAM and NOR flash |
+| GP3 | SPI data to the chips (MOSI: SI / DI, pin 5) - PSRAM and NOR flash |
+| GP4 | SPI data from the chips (MISO: SO / DO, pin 2) - PSRAM and NOR flash |
+| GP5, GP6 | reserved - leave unconnected; the firmware drives them high so that [boards wired for 1.0](#boards-wired-for-10-qpi) keep working |
 | GP7 | NOR flash chip select (CS2), optional |
 | GP10 | I²C1 SDA - DS3231, optional |
 | GP11 | I²C1 SCL - DS3231, optional |
@@ -285,6 +309,8 @@ The parts reach the GPIOs through solder bridges between test pads and the GPIO 
   5 V go through the diode D1 to the board's 3.3 V regulator IC1 and to the Zero's 5V pin.
 - IC1 makes the board's own 3.3 V (V+). It supplies the CH340, the PSRAM, the NOR flash and the pull-up resistors.
   Jumper JP1 "PICO_3V3" joins V+ to the Zero's 3V3; without the jumper the Zero runs from its own regulator.
+- Pins 3 and 7 of both memory chips are wired to GP5/GP6 with the pull-ups R6/R2, as for 1.0 (see
+  [Boards wired for 1.0](#boards-wired-for-10-qpi)); the tables above name them in the column "On the author's board".
 - Firmware is still loaded through the Zero's USB-C socket.
 
 The schematic is in [`hardware/dev-pi-pico-zero-02.pdf`](../hardware/dev-pi-pico-zero-02.pdf). The details

@@ -81,13 +81,14 @@
  *
  * System Configuration (src/core/bios_sysconf.c): at the first INT 19h attempt of every boot
  * (after machine_boot_wait) the BIOS sets text mode 3 (clears the screen) and draws a CP437 double-line box, all light
- * grey 07h, columns 2-77, rows 0-9: title "RP2AT-UART System Configuration" (row 1), two columns of 6 rows
+ * grey 07h, columns 2-77, rows 0-9: title "RP2AT-UART System Configuration" (row 1), two columns of 6 and 5 rows
  * "label : value" (rows 3-8) - left: Processor 80286, Base Memory (40:13h), Ext. Memory (CMOS 30h/31h), Display "CGA (text only)",
- * Floppy A: (size from the medium, source from the platform), Floppy B: (U5: "720 KB (flash)", "incompatible" or
- * "not attached" + a note, "None") | right: Hard Disk C: (U3: "15.75 MB", "15.75 MB (empty)",
+ * Floppy A: (size from the medium, source from the platform), Floppy B: ("720 KB (flash)", "incompatible" or
+ * "not attached" + a note, "None") | right: Hard Disk C: ("15.75 MB", "15.75 MB (empty)",
  * "Off", "none (no NOR)", "not supported", "incomplete upload", "incompatible format", "erase interrupted" - see
- * bios_sysconf.c), Boot Order (the setting; "(no C:)" behind an order with C: when there is none), QSPI Speed ("Normal", "Safe", "Safe (auto)" from the board info), PSRAM Clock
- * (board info, MHz), NOR Flash ("W25Q128 16 MB @31.5" with the SCK in MHz, "xxxxxx <size>" or "not found"), RTC (U6a: "DS3231",
+ * bios_sysconf.c), Boot Order (the setting; "(no C:)" behind an order with C: when there is none), PSRAM
+ * ("8 MB SPI 50.40 MHz": size and bus SCK from the board info), NOR Flash ("W25Q128 16 MB", "xxxxxx <size>" or "not
+ * found"), RTC ("DS3231",
  * "DS3231 invalid" + the note "RTC: time invalid - set it with DATE and TIME" under the box, "None"; platform state
  * rtc_state); without board info "-". Bottom
  * frame row 9, the cursor at row 10, column 0, so "Booting from A:" follows below. INT 19h retries after "Boot failed"
@@ -225,7 +226,7 @@ typedef struct {
     bool (*save)(void *ctx, const settings_t *s);
     /* reset the machine after this callback with the stored settings (NULL: the BIOS restarts through the 8042) */
     void (*restart)(void *ctx);
-    const ru_board_info_t *board;           /* the box's QSPI/NOR rows (kept by the caller; NULL = "-") */
+    const ru_board_info_t *board;           /* the box's PSRAM/NOR rows (kept by the caller; NULL = "-") */
     const char *floppy_src;                 /* the box's A: source behind the size: "flash", "file" (NULL = none) */
     /* U3 task 4: the hard disk C: (all optional) */
     uint8_t (*hdd_state)(void *ctx);        /* BIOS_HDD_* for the box and the setup (NULL: from machine_hdd) */

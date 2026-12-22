@@ -1,48 +1,65 @@
 #ifndef RP2ATU_PORT_BENCH_PSRAM_H
 #define RP2ATU_PORT_BENCH_PSRAM_H
 
-/* PSRAM part of the bench: command group `p`, the QPI timing sweeps
- * (bench_margin.c) and the diagnosis commands (bench_diag.c). The sweeps need an active QPI path (ru_pp_qpi_begin)
- * with the layout of base; they use the KB from address 0 and leave base loaded (bench_mtest: cfg). */
+/* PSRAM part of the bench (hardware check): command group `p` (bench_psram.c), the read sweep and the throughput
+ * (bench_margin.c), the pin diagnosis (bench_diag.c); and the bus timing every `p` and `n` command uses - the clock
+ * plan's timing unless `p use` / `n use` set another one (one bus program serves both chips). */
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "rp2atu/port/psram_port.h"
-#include "rp2atu/psram/psram_scan.h"
+#include "rp2atu/port/spi_bus.h"
 
-/* bench_psram.c: plan from the current clk_sys, recovery of the chip (QPI/SPI reset), cfg = plan timing; registers the
- * group `p` with the bench. */
+/* bench_psram.c: the clock plan of the current clk_sys, the bus loaded with its timing (no chip touched), GP5/GP6
+ * high; registers the group `p` and the clock hook. */
 void bench_psram_init(void);
-/* Start-up check: QPI on, short memory test (patterns + address walk, overwrites the PSRAM), QPI off again; prints one
- * line. false = no QPI start or a wrong byte. */
+/* Start-up check: PSRAM ID, bus, the firmware's start-up memory test (overwrites the PSRAM); prints one line.
+ * false = no good ID or a wrong byte (red LED code 1). */
 bool bench_psram_start_check(void);
-/* QPI path up on demand (prints the reason and returns false on failure); the burst (power of two) the tests use */
-bool bench_qpi_up(void);
-uint32_t bench_qpi_burst(void);
 /* the ID bytes and MF/KGD as one line */
 void bench_print_id(const uint8_t id[8]);
 
-/* p margin: written once with base, then read with read period N (header at base's write period), every sample slot
- * (REPS reads summed), synchronisers on and bypassed; one table row per N and setting. true = every row has a window. */
-bool bench_margin_read(const ru_pp_qpi_cfg_t *base, uint32_t kb, unsigned reps, const unsigned *ns, unsigned nn);
-/* p margin write: written with write period N, read back with base. true = all N without errors. */
-bool bench_margin_write(const ru_pp_qpi_cfg_t *base, uint32_t kb, const unsigned *ns, unsigned nn);
-/* write + read with cfg, or (read_only) written with base and read with cfg; errors in *s; false = transfer refused /
- * not loadable. */
-bool bench_mtest(const ru_pp_qpi_cfg_t *cfg, const ru_pp_qpi_cfg_t *base, uint32_t kb, bool read_only,
-                 ru_psram_scan_t *s, bool *stalled);
-/* p speed: 1 MB write/read throughput with cfg (power-of-two bursts), then bench_tcem_guard at that burst and at the
- * driver's full burst; true = all within the budget. Leaves cfg loaded. */
-bool bench_speed(const ru_pp_qpi_cfg_t *cfg);
-/* CS low of the loaded program: 1024 reads and writes of burst bytes at page-aligned addresses (they overwrite PSRAM
- * contents), the longest of each in ns (ru_pp_qpi_cycles, SysTick); false = transfer refused. */
-bool bench_cs_low(uint32_t burst, uint32_t *ns_r, uint32_t *ns_w);
-/* tCEM guard: bench_cs_low, prints the result; true = read and write within RU_PSRAM_TCEM_BUDGET_NS (7 us). Run by
- * p selftest at the driver's full burst - the guarantee rests on the transfer loop staying in RAM at -O2 without calls
- * (see the post-build check cmake/qpi_guard.cmake). */
+/* The bench's bus timing; bench_bus_use loads another one at once (false = not buildable, the old one stays) and lets
+ * the NOR's read budget follow; bench_bus_plan = the clock plan's timing (false = no operating point). */
+void bench_bus_cfg(ru_bus_cfg_t *c);
+bool bench_bus_use(const ru_bus_cfg_t *c);
+bool bench_bus_plan(ru_bus_cfg_t *c);
+/* "N 5 d 5 sync on (50.40 MHz)" */
+void bench_bus_text(const ru_bus_cfg_t *c, char *buf, unsigned n);
+/* `p use` / `n use` (words after the command): N d [on|bypass] | default; prints the ok/FAIL line */
+void bench_cmd_use(const char *cmd, char **w, unsigned n);
+/* PSRAM ready on the bench timing: bit-banged reset + ID, bus; false = FAIL line printed (cmd names the command) */
+bool bench_psram_up(const char *cmd);
+/* the PSRAM burst of the bench timing (0 = none fits the CS budget) */
+uint32_t bench_psram_burst(void);
+
+/* SysTick as a 24-bit down counter at the system clock (transaction windows in sys clocks), and the longest window of
+ * the PSRAM transfers below (or noted by the caller) since bench_win_reset */
+void bench_tick_start(void);
+void bench_tick_stop(void);
+void bench_win_reset(void);
+void bench_win_note(uint32_t cycles, uint32_t bytes);
+uint32_t bench_win_max_ns(void);
+/* SCK periods per byte of the longest window (window clocks / bytes of that transaction / sys clocks per SCK) x 100,
+ * CPU overhead included; 0 = nothing measured */
+uint32_t bench_win_sck_per_byte_x100(void);
+/* PSRAM transfers that note their window (ru_pp_read / ru_pp_write) */
+bool bench_ps_read(uint32_t addr, uint8_t *dst, uint32_t n);
+bool bench_ps_write(uint32_t addr, const uint8_t *src, uint32_t n);
+
+/* bench_margin.c: p margin - PSRAM written once at N 12, then read at every N of ns, every sample slot d, synchronisers
+ * on and bypassed; one table row per N and setting; restores the bench timing. true = every row has a window. */
+bool bench_margin_psram(uint32_t kb, const unsigned *ns, unsigned nn);
+/* p speed: 1 MB write/read throughput at the bench timing in bursts of bench_psram_burst, then bench_tcem_guard;
+ * true = within the budget */
+bool bench_speed(void);
+/* CS low of the bench timing: 1024 reads and writes of burst bytes at page-aligned addresses (they overwrite PSRAM
+ * contents), the longest of each in ns (ru_bus_cycles, SysTick); prints the result. true = read and write within
+ * RU_PSRAM_TCEM_BUDGET_NS (7 us) - the guarantee rests on the transfer loop staying in RAM at -O2 without calls (see
+ * the post-build check cmake/spi_guard.cmake). false also for a refused transfer. */
 bool bench_tcem_guard(uint32_t burst);
-/* bench_diag.c: p pins, p pincheck, p raw ..., p qpitest, p qpidiag; false = not a diagnosis command */
+
+/* bench_diag.c: p pins, p pincheck, p raw ...; false = not a diagnosis command */
 bool bench_diag_line(const char *line);
 
 #endif

@@ -55,7 +55,7 @@ static inline void ru_wd_alive(ru_wd_t *w, uint32_t now_us)
 
 /* core-0 places */
 #define RU_C0_START 1u
-#define RU_C0_QSPI 2u
+#define RU_C0_MEM 2u
 #define RU_C0_HDD_OPEN 3u
 #define RU_C0_B_OPEN 4u
 #define RU_C0_CON_WAIT 5u

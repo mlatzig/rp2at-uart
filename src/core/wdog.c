@@ -19,7 +19,7 @@ bool ru_crumbs_valid(const ru_crumbs_t *c)
 
 const char *ru_crumb_c0_name(uint8_t at)
 {
-    static const char *const n[RU_C0_N] = {"-",         "start",      "qspi start", "C: open",  "B: open",
+    static const char *const n[RU_C0_N] = {"-",         "start",      "memory start", "C: open",  "B: open",
                                            "cdc wait",  "cpu (rt_step)", "keys",    "C: tick",  "msc service",
                                            "usb export", "B: tick",   "reset path", "flush C:", "flush B:",
                                            "F10 restart", "led",      "halt",       "console ring full",

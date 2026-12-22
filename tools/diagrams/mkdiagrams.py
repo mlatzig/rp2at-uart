@@ -14,10 +14,10 @@ Usage:
 In docs/hardware.md each table sits between the lines "<!-- wiring-<name>: begin (generated ...) -->" and
 "<!-- wiring-<name>: end -->"; the script replaces what is between them and leaves the rest of the guide alone.
 
-Diagrams (the pin numbers follow the firmware: include/rp2atu/port/psram_port.h, nor_spi.h, rtc_i2c.h, uart_term.h):
-  wiring-minimal  RP2040-Zero + 8 MB PSRAM (QSPI) + USB-serial adapter (UART0)
+Diagrams (the pin numbers follow the firmware: include/rp2atu/port/spi_bus.h, rtc_i2c.h, uart_term.h):
+  wiring-minimal  RP2040-Zero + 8 MB PSRAM (1-bit SPI) + USB-serial adapter (UART0)
   wiring-rtc      option: DS3231 real-time clock module on I2C1
-  wiring-nor      option: SPI NOR flash (drive C:) on the shared QSPI bus
+  wiring-nor      option: SPI NOR flash (drive C:) on the shared 1-bit SPI bus
 """
 import argparse
 import os
@@ -113,9 +113,20 @@ class Pullup:
         self.why = why
 
 
+class Tie:
+    def __init__(self, key, end, why, board):
+        self.key = key
+        self.end = end          # (module key, pin key) of a chip pin on the left edge of its block
+        self.why = why
+        self.board = board      # how the author's board does it
+
+
+TIE_LEN = 30               # length of the short red 3V3 tie drawn at a chip pin
+
+
 class Diagram:
     def __init__(self, name, heading, title, subtitle, width, height, modules, wires, pullups, legend, md_intro,
-                 md_unconnected, md_pullups, md_power, md_checks):
+                 md_unconnected, md_pullups, md_power, md_checks, ties=()):
         self.name = name
         self.heading = heading
         self.title = title
@@ -132,6 +143,7 @@ class Diagram:
         self.md_pullups = md_pullups
         self.md_power = md_power
         self.md_checks = md_checks
+        self.ties = list(ties)
 
     def pin(self, end):
         return self.modules[end[0]].pins[end[1]]
@@ -188,18 +200,21 @@ LEGEND_COMMON = [
 ]
 LEGEND_PULLUP = ("Resistor with a red 3V3 bar = pull-up resistor from that wire to 3V3. Many modules already have it "
                  "- see the table.")
+LEGEND_TIE = ("Short red line with a 3V3 bar at a chip pin = connect that pin straight to 3V3, without a resistor "
+              "(for example to the 3V3 row of the breadboard).")
 
 CAP_100NF = ("A 100 nF capacitor between VCC and GND, close to the chip (many modules already have one; "
              "otherwise add it).")
 
-QSPI_CHECK_COMMON = (
+CHIP_CHECK_COMMON = (
     "The pin order differs from module to module: follow the names, not the positions. Typical names: "
-    "CS = CE = CE# = /CS, SCLK = CLK = SCK, SIO0 = SI = DI = IO0, SIO1 = SO = DO = IO1, SIO2 = WP = /WP = IO2, "
-    "SIO3 = HOLD = /HOLD = IO3. The pin numbers in the table are the pins of the SOP-8 chip.")
+    "CS = CE = CE# = /CS, SCLK = CLK = SCK, SI = DI = SIO0 = IO0 (MOSI, data into the chip), "
+    "SO = DO = SIO1 = IO1 (MISO, data out of the chip), /WP = WP = SIO2 = IO2 (pin 3), "
+    "/HOLD = HOLD = SIO3 = IO3 (pin 7). The pin numbers in the table are the pins of the SOP-8 chip.")
 
 
 def diagram_minimal():
-    zero = zero_module({"GND", "3V3", "GP1", "GP2", "GP3", "GP4", "GP5", "GP6", "GP12", "GP13"})
+    zero = zero_module({"GND", "3V3", "GP1", "GP2", "GP3", "GP4", "GP12", "GP13"})
     px = 760
     psram = Module(
         "psram", "PSRAM", "8 MB PSRAM", ["APS6404L-3SQR (SOP-8)", "on a breadboard adapter", "or a PSRAM module",
@@ -207,8 +222,8 @@ def diagram_minimal():
         px, 135, 220, 530, "#e3f2fd",
         left_pins([("VCC", "VCC (pin 8)", 160), ("GND", "GND / VSS (pin 4)", 190),
                    ("CS", "CS / CE# (pin 1)", 222), ("SCLK", "SCLK (pin 6)", 282),
-                   ("SIO0", "SIO0 / SI (pin 5)", 342), ("SIO1", "SIO1 / SO (pin 2)", 402),
-                   ("SIO2", "SIO2 (pin 3)", 462), ("SIO3", "SIO3 (pin 7)", 522)], px),
+                   ("SI", "SI / SIO0 (pin 5)", 342), ("SO", "SO / SIO1 (pin 2)", 402),
+                   ("WP", "SIO2 (pin 3)", 462), ("HOLD", "SIO3 (pin 7)", 522)], px),
         title_y=560)
     uart = Module(
         "uart", "USB-serial adapter", "USB-serial adapter (CH340)", ["set to 3.3 V", "USB to your computer (terminal)"],
@@ -223,10 +238,10 @@ def diagram_minimal():
              [("x", 262), ("y", 128), ("x", 735), ("y", 190)], "ground"),
         Wire("cs1", "CS1", "orange", ("zero", "GP1"), ("psram", "CS"), [], "CS (chip select, active low)"),
         Wire("sclk", "SCLK", "gold", ("zero", "GP2"), ("psram", "SCLK"), [("x", 700), ("y", 282)], "SCLK (clock)"),
-        Wire("sio0", "SIO0", "green", ("zero", "GP3"), ("psram", "SIO0"), [("x", 680), ("y", 342)], "SIO0 (data 0)"),
-        Wire("sio1", "SIO1", "blue", ("zero", "GP4"), ("psram", "SIO1"), [("x", 660), ("y", 402)], "SIO1 (data 1)"),
-        Wire("sio2", "SIO2", "purple", ("zero", "GP5"), ("psram", "SIO2"), [("x", 640), ("y", 462)], "SIO2 (data 2)"),
-        Wire("sio3", "SIO3", "brown", ("zero", "GP6"), ("psram", "SIO3"), [("x", 620), ("y", 522)], "SIO3 (data 3)"),
+        Wire("mosi", "MOSI", "green", ("zero", "GP3"), ("psram", "SI"), [("x", 680), ("y", 342)],
+             "MOSI (data from the Zero to the chip)"),
+        Wire("miso", "MISO", "blue", ("zero", "GP4"), ("psram", "SO"), [("x", 660), ("y", 402)],
+             "MISO (data from the chip to the Zero)"),
         Wire("tx", "TX", "teal", ("zero", "GP12"), ("uart", "RXD"), [], "UART0 TX: Zero sends -> adapter RXD"),
         Wire("rx", "RX", "magenta", ("zero", "GP13"), ("uart", "TXD"), [], "UART0 RX: Zero receives <- adapter TXD"),
         Wire("gnd_uart", "GND", "black", ("zero", "GND"), ("uart", "GND"),
@@ -235,40 +250,43 @@ def diagram_minimal():
     pullups = [
         Pullup("pu_cs1", "cs1", 712, "10 kΩ", "R3",
                why="keeps the PSRAM switched off while the Zero starts and while the other chip on the bus talks"),
-        Pullup("pu_sio2", "sio2", 712, "10 kΩ", "R6", why="keeps SIO2 (/WP on a flash chip) high while nobody drives it"),
-        Pullup("pu_sio3", "sio3", 712, "10 kΩ", "R2",
-               why="keeps SIO3 (/HOLD on a flash chip) high while nobody drives it"),
+    ]
+    ties = [
+        Tie("tie_wp", ("psram", "WP"), "not used in 1-bit SPI mode; tied high so that it does not float",
+            "pin 3 on GP5, 10 kΩ R6 to 3V3"),
+        Tie("tie_hold", ("psram", "HOLD"), "not used in 1-bit SPI mode; tied high so that it does not float",
+            "pin 7 on GP6, 10 kΩ R2 to 3V3"),
     ]
     return Diagram(
         "wiring-minimal", "Diagram 1: minimal set-up (RP2040-Zero, PSRAM, USB-serial adapter)",
-        "Step 1 - minimal set-up", "RP2040-Zero + 8 MB PSRAM (QSPI) + USB-serial adapter (UART0)",
-        1000, 810, [zero, psram, uart], wires, pullups, LEGEND_COMMON + [LEGEND_PULLUP],
+        "Step 1 - minimal set-up", "RP2040-Zero + 8 MB PSRAM (1-bit SPI) + USB-serial adapter (UART0)",
+        1000, 810, [zero, psram, uart], wires, pullups, LEGEND_COMMON + [LEGEND_PULLUP, LEGEND_TIE],
         md_intro="This is all the emulated PC needs: the Zero, the 8 MB PSRAM (its memory) and a USB-serial adapter for "
                  "the terminal. Without a NOR flash it runs with drives A: and B: only.",
-        md_unconnected="Not connected: the adapter's VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.",
+        md_unconnected="Not connected: GP5 and GP6 of the Zero (reserved - the firmware drives them high), the adapter's "
+                       "VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.",
         md_pullups=[
             "CS must be high while the Zero starts, otherwise the PSRAM may listen to the bus by mistake. "
-            "SIO2 and SIO3 are the /WP and /HOLD pins of a flash chip; the pull-ups keep them inactive while no chip "
-            "drives the lines. One pull-up per line is enough, even with a second chip on the bus.",
+            "SCLK, MOSI and MISO need no pull-up.",
         ],
         md_power=[
             "The Zero gets its power from its USB-C socket (the same cable is used to load the firmware).",
-            "The Zero's 3V3 pin feeds the PSRAM. The pull-up resistors go to the same 3V3.",
+            "The Zero's 3V3 pin feeds the PSRAM. The pull-up resistor and pins 3 and 7 of the chip go to the same 3V3.",
             CAP_100NF,
             "All GND pins are connected together (Zero, PSRAM, adapter).",
             "Do not connect the adapter's VCC, 5V or 3V3 pin: the adapter gets its power from your computer.",
         ],
         md_checks=[
             ("PSRAM module",
-             "A 3.3 V part without a voltage regulator or level shifter on the module. " + QSPI_CHECK_COMMON +
+             "A 3.3 V part without a voltage regulator or level shifter on the module. " + CHIP_CHECK_COMMON +
              " Tested: APS6404L-3SQR. Pin-compatible ESP-PSRAM64H and LY68L6400: not tested. "
-             "Check whether the module already has the pull-ups (10 kΩ on CS, SIO2, SIO3) and the 100 nF capacitor "
-             "- otherwise add them."),
+             "Check whether the module already has the pull-up (10 kΩ on CS) and the 100 nF capacitor "
+             "- otherwise add them. If the module already connects pins 3 and 7 to VCC, leave them as they are."),
             ("USB-serial adapter",
              "Any CH340 adapter (CH340G, CH340C, CH340E) with a 3.3 V / 5 V jumper or switch: set it to 3.3 V. "
              "TXD and RXD are named from the adapter's point of view: the adapter's TXD goes to the Zero's RX (GP13), "
              "its RXD to the Zero's TX (GP12) - the lines cross. DTR, RTS and CTS stay unconnected."),
-        ])
+        ], ties=ties)
 
 
 def diagram_rtc():
@@ -317,16 +335,16 @@ def diagram_rtc():
 
 
 def diagram_nor():
-    zero = zero_module({"GND", "3V3", "GP2", "GP3", "GP4", "GP5", "GP6", "GP7"})
+    zero = zero_module({"GND", "3V3", "GP2", "GP3", "GP4", "GP7"})
     px = 760
     nor = Module(
         "nor", "NOR flash", "SPI NOR flash", ["W25Q32 / W25Q64 / W25Q128", "4 / 8 / 16 MB (SOP-8)",
                                               "100 nF from VCC to GND", "at the chip"],
         px, 135, 220, 540, "#fff3e0",
         left_pins([("VCC", "VCC (pin 8)", 160), ("GND", "GND (pin 4)", 190),
-                   ("SCLK", "CLK (pin 6)", 254), ("SIO0", "DI / IO0 (pin 5)", 314),
-                   ("SIO1", "DO / IO1 (pin 2)", 374), ("SIO2", "/WP / IO2 (pin 3)", 434),
-                   ("SIO3", "/HOLD / IO3 (pin 7)", 494), ("CS", "/CS (pin 1)", 554)], px),
+                   ("SCLK", "CLK (pin 6)", 254), ("SI", "DI / IO0 (pin 5)", 314),
+                   ("SO", "DO / IO1 (pin 2)", 374), ("WP", "/WP / IO2 (pin 3)", 434),
+                   ("HOLD", "/HOLD / IO3 (pin 7)", 494), ("CS", "/CS (pin 1)", 554)], px),
         title_y=600)
     shared = "shared with the PSRAM: second wire on the same Zero pin"
     wires = [
@@ -335,51 +353,50 @@ def diagram_nor():
         Wire("gnd", "GND", "black", ("zero", "GND"), ("nor", "GND"),
              [("x", 262), ("y", 128), ("x", 735), ("y", 190)], "ground"),
         Wire("sclk", "SCLK", "gold", ("zero", "GP2"), ("nor", "SCLK"), [], "SCLK (clock)", note=shared),
-        Wire("sio0", "SIO0", "green", ("zero", "GP3"), ("nor", "SIO0"), [("x", 700), ("y", 314)], "SIO0 (data 0)",
-             note=shared),
-        Wire("sio1", "SIO1", "blue", ("zero", "GP4"), ("nor", "SIO1"), [("x", 680), ("y", 374)], "SIO1 (data 1)",
-             note=shared),
-        Wire("sio2", "SIO2", "purple", ("zero", "GP5"), ("nor", "SIO2"), [("x", 660), ("y", 434)], "SIO2 (data 2)",
-             note=shared),
-        Wire("sio3", "SIO3", "brown", ("zero", "GP6"), ("nor", "SIO3"), [("x", 640), ("y", 494)], "SIO3 (data 3)",
-             note=shared),
+        Wire("mosi", "MOSI", "green", ("zero", "GP3"), ("nor", "SI"), [("x", 700), ("y", 314)],
+             "MOSI (data from the Zero to the chip)", note=shared),
+        Wire("miso", "MISO", "blue", ("zero", "GP4"), ("nor", "SO"), [("x", 680), ("y", 374)],
+             "MISO (data from the chip to the Zero)", note=shared),
         Wire("cs2", "CS2", "pink", ("zero", "GP7"), ("nor", "CS"), [("x", 620), ("y", 554)],
              "CS2 (chip select of the NOR, active low)", note="new line, only to the NOR"),
     ]
     pullups = [
-        Pullup("pu_sio2", "sio2", 712, "10 kΩ", "R6", shared=True,
-               why="already fitted in step 1 (one pull-up per bus line serves both chips)"),
-        Pullup("pu_sio3", "sio3", 712, "10 kΩ", "R2", shared=True,
-               why="already fitted in step 1 (one pull-up per bus line serves both chips)"),
-        Pullup("pu_cs2", "cs2", 712, "10 kΩ", "R7",
+        Pullup("pu_cs2", "cs2", 660, "10 kΩ", "R7",
                why="keeps the NOR switched off while the Zero starts and while the PSRAM talks"),
+    ]
+    ties = [
+        Tie("tie_wp", ("nor", "WP"), "write protect, active low: a low level blocks writes to the status registers",
+            "pin 3 on GP5, 10 kΩ R6 to 3V3"),
+        Tie("tie_hold", ("nor", "HOLD"), "hold, active low: a low level pauses the chip",
+            "pin 7 on GP6, 10 kΩ R2 to 3V3"),
     ]
     return Diagram(
         "wiring-nor", "Diagram B: hard disk C: (SPI NOR flash)",
-        "Option - hard disk C:", "SPI NOR flash on the shared QSPI bus (the PSRAM of step 1 stays connected, not drawn)",
+        "Option - hard disk C:",
+        "SPI NOR flash on the shared 1-bit SPI bus (the PSRAM of step 1 stays connected, not drawn)",
         1000, 810, [zero, nor], wires, pullups,
-        LEGEND_COMMON + [LEGEND_PULLUP + " Grey = already there from step 1.",
-                         "GP2-GP6 now carry two wires each: one to the PSRAM (step 1), one to the NOR flash "
+        LEGEND_COMMON + [LEGEND_PULLUP, LEGEND_TIE,
+                         "GP2-GP4 now carry two wires each: one to the PSRAM (step 1), one to the NOR flash "
                          "(on a breadboard: the same row)."],
         md_intro="Optional. A NOR flash chip holds hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It "
-                 "sits on the same bus as the PSRAM: SCLK and SIO0-SIO3 go to both chips, only the chip select is "
+                 "sits on the same bus as the PSRAM: SCLK, MOSI and MISO go to both chips, only the chip select is "
                  "separate (GP7). Keep the PSRAM wiring of step 1 as it is.",
-        md_unconnected="Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash.",
+        md_unconnected="Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash, GP5 and GP6 stay "
+                       "unconnected.",
         md_pullups=[
             "CS2 needs its own 10 kΩ pull-up to 3V3 (keeps the NOR switched off while the Zero starts and while the "
-            "PSRAM talks). The pull-ups on SIO2 and SIO3 exist only once per bus: the ones from step 1 serve both chips, "
-            "do not add a second pair (a module that brings its own is fine, too).",
+            "PSRAM talks).",
         ],
         md_power=[
-            "The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them).",
+            "The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them). Pins 3 and 7 of the "
+            "chip go to the same 3V3.",
             CAP_100NF,
         ],
         md_checks=[
             ("NOR flash module",
-             "A 3.3 V part without a voltage regulator or level shifter on the module. " + QSPI_CHECK_COMMON +
-             " /WP and /HOLD must not be tied to VCC on the module - some W25Q modules do that; such a module cannot "
-             "run in quad mode unless you cut that connection. Tested: W25Q128FV."),
-        ])
+             "A 3.3 V part without a voltage regulator or level shifter on the module. " + CHIP_CHECK_COMMON +
+             " Modules that already tie /WP and /HOLD to VCC are fine as they are. Tested: W25Q128FV."),
+        ], ties=ties)
 
 
 DIAGRAMS = [diagram_minimal, diagram_rtc, diagram_nor]
@@ -443,6 +460,14 @@ def pullup_y(d, p):
         if y1 == y2 and min(x1, x2) < p.x < max(x1, x2):
             return y1
     raise ValueError("%s/%s: pull-up not on a horizontal segment of %s" % (d.name, p.key, p.wire))
+
+
+def tie_geometry(d, t):
+    """(x of the 3V3 bar, y) of a tie: the red line runs TIE_LEN from the pin to the left."""
+    p = d.pin(t.end)
+    if p.side != "left":
+        raise ValueError("%s/%s: ties are drawn on left-edge pins only" % (d.name, t.key))
+    return p.x - TIE_LEN, p.y
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -543,6 +568,20 @@ def svg_pullup(d, p):
     return out
 
 
+def svg_tie(d, t):
+    bx, y = tie_geometry(d, t)
+    p = d.pin(t.end)
+    red = COLOURS["red"]
+    out = ['<g id="tie-%s" data-pin="%s %s" data-to="3V3">' % (t.key, escape(d.modules[t.end[0]].name), t.end[1])]
+    out.append('<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="%s" stroke-width="3"/>' % (
+        num(p.x), num(y), num(bx), num(y), red))
+    out.append('<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="%s" stroke-width="3"/>' % (
+        num(bx), num(y - 8), num(bx), num(y + 8), red))
+    out.append(text(bx - 4, y + 4, "3V3", 10, "end", red, "bold"))
+    out.append("</g>")
+    return out
+
+
 def render_svg(d):
     hops = crossings(d)
     o = ['<?xml version="1.0" encoding="UTF-8"?>',
@@ -562,6 +601,8 @@ def render_svg(d):
             w.key, escape(w.net), d.modules[w.a[0]].name, w.a[1], d.modules[w.b[0]].name, w.b[1],
             COLOURS[w.colour], wire_path(wire_points(d, w), hops[w.key])))
     o.append("</g>")
+    for t in d.ties:
+        o += svg_tie(d, t)
     for k in d.module_order:
         o += svg_pins(d.modules[k])
     for p in d.pullups:
@@ -601,7 +642,14 @@ def render_md_body(d):
         sig = w.signal + ("; %s" % w.note if w.note else "")
         o.append("| %d | %s | %s | %s | %s: %s | %s |" % (
             i, w.colour, w.a[1], sig, m.name, d.pin(w.b).label, pullup_cell(d, w)))
-    o += ["", d.md_unconnected, "", "**Pull-up resistors**", "",
+    o += ["", d.md_unconnected, ""]
+    if d.ties:
+        o += ["**Pins tied to 3V3**", "", "Connect these chip pins straight to 3V3 (no resistor, no wire to the Zero):",
+              "", "| Chip pin | Connect to | Why | On the author's board |", "|---|---|---|---|"]
+        for t in d.ties:
+            o.append("| %s: %s | 3V3 | %s | %s |" % (d.modules[t.end[0]].name, d.pin(t.end).label, t.why, t.board))
+        o.append("")
+    o += ["**Pull-up resistors**", "",
           "| Line | Pull-up | Why | On the author's board |", "|---|---|---|---|"]
     for p in d.pullups:
         w = d.wire(p.wire)

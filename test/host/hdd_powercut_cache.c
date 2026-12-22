@@ -535,7 +535,7 @@ static int t_read(ru_nor_t *n, uint32_t a, void *b, uint32_t l)
     (void)n;
     ops.reads++;
     ops.read_bytes += l;
-    tus += 2u + l / 10u; /* about 0.1 us per byte (1-4-4 at 31.5 MHz) + command */
+    tus += 2u + l / 5u; /* about 0.2 us per byte (1-bit SPI at 50 MHz, measured 5.2 MB/s) + command */
     return ru_nor_read(tin, a, b, l);
 }
 static int t_prog_fn(ru_nor_t *n, uint32_t a, const void *b, uint32_t l)

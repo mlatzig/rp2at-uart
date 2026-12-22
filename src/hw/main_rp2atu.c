@@ -1,34 +1,33 @@
-/* main_rp2atu.c - the rp2at-uart machine firmware (U1): the AT machine
- * of H1 (80286, 640 KB + 6 MB extended, CGA text card, own BIOS) on the author's RP2040-Zero board. Core 0 runs the
+/* main_rp2atu.c - the rp2at-uart machine firmware: the AT machine
+ * (80286, 640 KB + 6 MB extended, CGA text card, own BIOS) on the author's RP2040-Zero board. Core 0 runs the
  * machine; core 1 (term_core1.c) runs the terminal over UART0 (CH340C -> PuTTY, 921 600 baud) and the USB CDC console.
  *
  * Targets (same source): "rp2atu" (RP2ATU_TEST_MODE 0, interactive; embedded floppy = the 720 KB boot floppy with
- * FreeDOS and GW-BASIC, U2b) and "rp2atu_test" (RP2ATU_TEST_MODE 1: the embedded test floppy's AUTOEXEC runs CPUBENCH
+ * FreeDOS and GW-BASIC) and "rp2atu_test" (RP2ATU_TEST_MODE 1: the embedded test floppy's AUTOEXEC runs CPUBENCH
  * and PCTEST and ends with "[exit N]" on port E9h). Both show the screen in PuTTY.
  *
  * Start (core 0): watchdog off -> LED yellow -> system clock RP2ATU_SYS_KHZ (board_clock_set, default 252 MHz / 1.15 V;
  * only here, a later change would reset the PSRAM) -> launch core 1 (stdio/USB CDC, UART0 terminal; the first frame
- * shows the BIOS screen) -> banner -> PSRAM: QPI path with the clock plan's timing (2-bit side-set layout as the bench) + start-up memory test
- * (rp2atu/psram/psram_test.h: 256 KB patterns + address walk) at the QSPI level of the build option RP2ATU_QSPI_SPEED
- * (U2, rp2atu/qspi_level.h: auto = normal, after a failed test once more at safe - passing there = "fallback", LED
- * orange code 3; normal / safe = that level only); no level left: LED red code 1, "[exit 98]" in the test build,
- * halt -> NOR at the same level (U3 task 2, rp2atu/nor_policy.h: ID, SR2, SFDP, policy; QE written once for Winbond/
- * GigaDevice if missing, never in the test build; read check SFDP + head-sector comparison; a failed check at auto/
- * normal restarts PSRAM + NOR at safe; no / unsupported NOR is no error, C: stays off) -> board info (rp2atu/board_info.h:
- * level, fallback, SCKs, NOR) -> cache 64 KB / 32-byte lines / 2-way over the PSRAM backend (psram_backend.c, one QPI transaction per line)
+ * shows the BIOS screen) -> banner -> memory (mem_start): the shared 1-bit SPI bus (spi_bus.h) with the clock plan's
+ * timing (one fixed timing per operating point, rp2atu/psram/clock_plan.h); PSRAM: bit-banged reset + ID, then the
+ * start-up memory test (rp2atu/psram/psram_test.h: 256 KB patterns + address walk); a bad ID or a failed test: LED red
+ * code 1, "[exit 98]" in the test build, halt -> NOR (rp2atu/nor_policy.h: reset + ID, policy, read check = SFDP
+ * signature + head-sector comparison against a bit-banged read; nothing is ever written there; no / unsupported NOR or
+ * a failed check is no error, C: stays off) -> board info (rp2atu/board_info.h: bus SCK, NOR) -> cache 64 KB / 32-byte
+ * lines / 2-way over the PSRAM backend (psram_backend.c, one transaction per line at the plan's burst of 32 bytes)
  * -> machine_init_bus (identity mapping: guest 0-9FFFFh and 100000h-6FFFFFh = PSRAM address; A0000h-FFFFFh never reach
  * the bus - card window, ROM, open bus are the machine's) -> CGA card (VRAM in SRAM) -> A: = the floppy in flash
  * (blockdev_mem, write-protected: writes answer 03h) -> BIOS -> rt (devices follow the wall clock, CPU free) ->
  * (test build: wait for the CDC terminal, term_core1.h con_ready) -> main loop: rt_step, keys from core 1 into the
  * machine, Ctrl+] b reset request, the BIOS's beep end (bios_poll), LED tick.
  *
- * Settings and BIOS platform (U2 task 3): the interactive build reads the settings block from the last flash sector
+ * Settings and BIOS platform: the interactive build reads the settings block from the last flash sector
  * (settings_flash.h; start line "RP2ATU: settings: ok|empty|..."), the test build always uses the defaults and never
  * touches the sector. The BIOS gets them (boot order; Hard Disk C: and Speaker LED shown/applied here) plus its platform: the POST window with "Press DEL or F2
  * for Setup" (interactive only: 2 s; the test build has none), the setup page's F10 -> settings_flash_save (inside
  * the CPU callback on core 0; core 1 parked by flash_safe_execute, up to ~0.5 s) -> watchdog reboot after
  * RESTART_DELAY_MS (the page's "Settings saved - restarting" reaches the terminal first); a failed save leaves the page
- * open with "Saving failed". The box "System Configuration" shows rp2atu_board_info (QSPI level, PSRAM clock, NOR) and
+ * open with "Saving failed". The box "System Configuration" shows rp2atu_board_info (PSRAM and its SCK, NOR) and
  * "A: ... (flash)". The setting "Speaker LED" is applied here (ru_spkled_init) at the start.
  *
  * Console: core 0 never calls stdio after core 1 is launched (stdio and the USB interrupt belong to core 1). All console
@@ -40,11 +39,10 @@
  * statistics line "RP2ATU: exit N, ..." and only then "[exit N]" (a reader may stop at the first "[exit N]"), and the
  * board idles with USB alive.
  *
- * Hard disk C: (U3 task 5; wiring as the host runner rp2atu_host.c):
+ * Hard disk C: (wiring as the host runner rp2atu_host.c):
  * the interactive build always, the test build only with the build option RP2ATU_TEST_HDD (otherwise it never opens
- * the store, never writes the NOR, the box says "Off"). With a supported NOR (board info): QPI again if the start
- * verified it (nor_qpi_ok; a failed entry brings the chip back to its base mode by recovery + init, or C: stays off),
- * the NOR port (nordrv/nor_port.h) over the start's driver, hdd_nor_open (recovery of an open journal record - before
+ * the store, never writes the NOR, the box says "Off"). With a supported NOR (board info): the NOR port
+ * (nordrv/nor_port.h) over the start's driver, hdd_nor_open (recovery of an open journal record - before
  * the machine runs), the cache hdd_cache with its 256 lines in the PSRAM (psram_backend.h ru_psram_hdd_store,
  * 700000h-7FFFFFh) and microsecond clocks for the time-outs and the step/wait maxima; C: is attached as drive 80h when
  * bios_hdd_attachable(state). BIOS platform hooks: state, sync request (every cold POST: Ctrl+Alt+Del, guest resets -
@@ -57,7 +55,7 @@
  * (plat_restart only requests; the main loop flushes, waits for an erase in flight, then the watchdog reboot after
  * RESTART_DELAY_MS; no C: work after that). The interactive build prints "RP2ATU: C: ..." with the counters after every
  * completed sync pass and every Ctrl+] b; the test build adds them to its statistics.
- * Drive B: (U5 task 6; same build condition as C:): bdrive on the program flash
+ * Drive B: (same build condition as C:): bdrive on the program flash
  * region 13F000h-1FEFFFh (bflash.h: XIP reads, programs/erases through flash_safe_execute with core 1 parked; the port
  * and bdrive_open both refuse the region if the image reaches into it), its cache's 64 lines in the PSRAM hole
  * A0000h-DFFFFh; a first start (empty or foreign region) prepares it before the machine runs (erase-all + empty 720 KB
@@ -65,14 +63,14 @@
  * as drive 1 when READY; hooks bdrive_state / bdrive_sync_request; main loop: one hdd_cache_tick of B: per round (at most
  * one 4 KB erase, core 1 parked up to its duration); second LED "unsaved" source; every restart path flushes B: after
  * C: ("Saving B: ..."); console "RP2ATU: B: ..." lines as for C:.
- * USB hand-over (U5 task 6, interactive build only): the LUN usb_msc_glue_msc (TinyUSB callbacks on core
+ * USB hand-over (interactive build only): the LUN usb_msc_glue_msc (TinyUSB callbacks on core
  * 1, usb_msc_glue.c), the state machine usb_export with the setup hooks usb_export_available/begin/status/key; B: is
  * served from a PSRAM copy in guest memory from 100000h (usb_mem_*: PSRAM directly; release_guest = flush + invalidate
  * the guest-memory cache_t); main loop: ru_msc_service every round (also outside a hand-over), ru_usbx_tick, B:'s tick
  * skipped while ru_usbx_b_frozen, one console line per state change; the setup page's restart at the end of a hand-over
  * runs the Ctrl+] b path (flush C:/B:, "hand-over ended" line, ru_usbx_end, machine reset - no watchdog, USB stays);
  * Ctrl+] b itself is refused while a hand-over runs (console line, rp2atu_usb_resets_refused).
- * Battery clock (U6a): an optional DS3231 module on I2C1 (GP10
+ * Battery clock: an optional DS3231 module on I2C1 (GP10
  * SDA / GP11 SCL, rtc_i2c, 100 kHz, pad pull-ups on). Right before the machine's power-on rtclock_start probes and reads
  * it ("RP2ATU: RTC ..." on the console): a valid time sets the CMOS clock, a chip that answers gets the machine's clock
  * hook (also with an invalid time, so DOS can set it); without an answer: "RTC none", CMOS from 1990-01-01, and no I2C
@@ -89,7 +87,7 @@
  * Core-0 stack: filled with a pattern at the start (SCRATCH_Y, 4 KB); the high-water mark goes into the statistics
  * (rp2atu_stack_max, SWD).
  *
- * Bus contract (qspi_bus.h): every PSRAM and NOR transfer runs on core 0 in thread mode - the cache backend and the C:
+ * Bus contract (spi_bus.h): every PSRAM and NOR transfer runs on core 0 in thread mode - the cache backend and the C:
  * store are only called from the CPU (rt_step: INT 13h, setup hooks), the main loop and the start-up. */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -110,6 +108,7 @@
 #include "rp2atu/port/nor_spi.h"
 #include "rp2atu/port/psram_backend.h"
 #include "rp2atu/port/psram_port.h"
+#include "rp2atu/port/spi_bus.h"
 #include "rp2atu/bios.h"
 #include "rp2atu/bios_rom.h"
 #include "rp2atu/bdrive.h"
@@ -128,7 +127,6 @@
 #include "rp2atu/psram/clock_plan.h"
 #include "rp2atu/psram/psram_cmd.h"
 #include "rp2atu/psram/psram_test.h"
-#include "rp2atu/qspi_level.h"
 #include "rp2atu/rt.h"
 #include "rp2atu/rtclock.h"
 #include "rp2atu/port/rtc_i2c.h"
@@ -153,26 +151,14 @@
 #ifndef RP2ATU_SYS_KHZ
 #define RP2ATU_SYS_KHZ 252000
 #endif
-/* build option RP2ATU_QSPI_SPEED (CMakeLists.txt): 0 auto, 1 normal, 2 safe = ru_qspi_speed_t */
-#ifndef RP2ATU_QSPI_SPEED_ID
-#define RP2ATU_QSPI_SPEED_ID 0
-#endif
-#define QSPI_SPEED ((ru_qspi_speed_t)RP2ATU_QSPI_SPEED_ID)
-/* probe build option RP2ATU_QSPI_FAIL_NORMAL: the self-test at the normal level reports a failure (auto fallback test) */
-#ifndef RP2ATU_QSPI_FAIL_NORMAL
-#define RP2ATU_QSPI_FAIL_NORMAL 0
-#endif
-
 /* probe build option RP2ATU_NOR_PROBE (CMakeLists.txt): falsify the NOR start-up result (test builds only; the default
- * is no falsification) - 1 absent (ID 00 00 00), 2 unsupported (ID EF 40 19), 3 readfail (the read check fails at every
- * level), 4 readfail_normal (it fails at the normal level only: tests "both chips to safe") */
+ * is no falsification) - 1 absent (ID 00 00 00), 2 unsupported (ID EF 40 19), 3 readfail (the read check fails) */
 #ifndef RP2ATU_NOR_PROBE_ID
 #define RP2ATU_NOR_PROBE_ID 0
 #endif
 #define NOR_PROBE_ABSENT 1
 #define NOR_PROBE_UNSUPPORTED 2
 #define NOR_PROBE_READFAIL 3
-#define NOR_PROBE_READFAIL_NORMAL 4
 
 /* build option RP2ATU_TEST_HDD (CMakeLists.txt, rp2atu_test only): the test build attaches C: and B: like the
  * interactive one. Without it the test build never opens either store, never writes the NOR or the B: flash area. */
@@ -210,7 +196,7 @@
 #define RESTART_ERASE_WAIT_US 2500000u
 /* a failed restart flush: how long "Saving C: failed" stays on the screen before the reset/reboot */
 #define RESTART_FAIL_SHOW_MS 2000u
-/* U5: B:'s empty disk gets this volume serial number, XORed with the build ID's date digits (YYMMDD) */
+/* B:'s empty disk gets this volume serial number, XORed with the build ID's date digits (YYMMDD) */
 #define B_SERIAL_BASE 0x52320000u
 
 /* SWD: time from the machine's reset to "[exit N]" (ms, 0 = not yet) and the exit code */
@@ -224,14 +210,14 @@ volatile uint32_t rp2atu_psram_selftest_ms;
 volatile uint32_t rp2atu_con_drops;
 /* Ctrl+] b resets */
 volatile uint32_t rp2atu_resets;
-/* What the start found (QSPI level, fallback, NOR ID; filled on core 0 before the machine starts, SWD-visible); the BIOS
+/* What the start found (bus SCK, NOR ID; filled on core 0 before the machine starts, SWD-visible); the BIOS
  * shows it in the box "System Configuration" (bios_platform_t.board). */
 ru_board_info_t rp2atu_board_info;
 /* core-0 stack: bytes used at most so far (pattern scan, updated by every statistics output) and the stack's size */
 volatile uint32_t rp2atu_stack_max, rp2atu_stack_size;
 /* C: restart flushes (Ctrl+] b, F10) and the longest of them in ms */
 volatile uint32_t rp2atu_hdd_flushes, rp2atu_hdd_flush_max_ms;
-/* U5: B: restart flushes and the longest in ms; the first start's preparation (erase-all + empty disk) in ms (0: none);
+/* B: restart flushes and the longest in ms; the first start's preparation (erase-all + empty disk) in ms (0: none);
  * USB hand-overs completed; Ctrl+] b refused during a hand-over */
 volatile uint32_t rp2atu_b_flushes, rp2atu_b_flush_max_ms, rp2atu_b_prepare_ms;
 volatile uint32_t rp2atu_usb_exports, rp2atu_usb_resets_refused;
@@ -239,7 +225,7 @@ volatile uint32_t rp2atu_usb_exports, rp2atu_usb_resets_refused;
 static machine_t machine;
 static settings_t settings; /* the BIOS settings (interactive: from the flash sector; test: defaults) */
 static ru_spkled_t spkled; /* PC speaker -> white LED (core 0 only) */
-static rtclock_t rtc;       /* U6a: the DS3231 on I2C1 (SWD: rtc.notices/writes/errors) */
+static rtclock_t rtc;       /* the DS3231 on I2C1 (SWD: rtc.notices/writes/errors) */
 static ru_cga_card_t card;
 static bios_t bios;
 static rt_t rt;
@@ -254,9 +240,9 @@ extern const uint8_t ru_floppy_image[];
 extern const uint8_t ru_floppy_image_end[];
 
 static ru_clock_plan_t plan;
-static ru_pp_qpi_info_t qinfo;
+static uint32_t psram_burst; /* the PSRAM burst of the bus timing (the plan's), for the cache and the sector caches */
 
-/* NOR + C: (U3): the start's driver (nor_start), its port binding, the store and its cache */
+/* NOR + C: the start's driver (nor_start), its port binding, the store and its cache */
 static ru_nd_dev_t nor_nd;
 static ru_nd_nor_t nor_port;
 static hdd_nor_t hdd_store;
@@ -267,14 +253,14 @@ static uint8_t restart_req;  /* setup F10: 1 requested (plat_restart), 2 flushed
 static uint32_t hdd_passes_shown __attribute__((unused)); /* interactive: completed passes already looked at ... */
 static uint32_t hdd_work_shown __attribute__((unused));   /* ... and their written lines + erases + job errors */
 
-/* drive B: (U5 task 6): the program flash region (bflash.h) behind bdrive (store + cache, cache lines in the PSRAM
+/* drive B: the program flash region (bflash.h) behind bdrive (store + cache, cache lines in the PSRAM
  * A0000h-DFFFFh) */
 static bdrive_t bdrv;
 static bool b_on;            /* bdrive_open ran (whatever it returned - the box shows the state, incl. overlap/failed) */
 static bool b_led_dirty;     /* the LED's "unsaved" source for B: (cache or export buffer) is held */
 static uint32_t b_passes_shown __attribute__((unused)), b_work_shown __attribute__((unused));
 
-/* USB hand-over (U5 task 6; interactive build): the export state machine on the shared LUN usb_msc_glue_msc */
+/* USB hand-over (interactive build): the export state machine on the shared LUN usb_msc_glue_msc */
 static ru_usbx_t usbx;
 static bool usbx_on;
 static volatile uint8_t usb_restart_req; /* the setup page's restart at the end of a hand-over: the Ctrl+] b path */
@@ -291,7 +277,7 @@ static ru_spsc_t con_ring; /* core 0 -> core 1: console bytes */
 static volatile uint8_t reset_req; /* TERM_CORE1_RESET / TERM_CORE1_RESET_SETUP (core 1), 0 = none */
 static volatile uint8_t con_ready;
 static volatile uint8_t stall_core0; /* RP2ATU_WD_TEST: Ctrl+] W (watchdog test) */
-static volatile uint8_t rtc_req;     /* U6a: CDC "rtc" (core 1 sets, core 0 clears) */
+static volatile uint8_t rtc_req;     /* CDC "rtc" (core 1 sets, core 0 clears) */
 
 /* one byte to the console; waits while the ring is full (core 1 drains it) */
 static void con_put_blocking(uint8_t b)
@@ -468,7 +454,7 @@ static void debug_char(void *ctx, uint8_t ch)
 #endif
 }
 
-/* ---- BIOS platform (U2 task 3) ---- */
+/* ---- BIOS platform ---- */
 
 /* the POST window with the setup hint: interactive build only */
 static bool plat_post_wait(void *ctx)
@@ -502,14 +488,14 @@ static void plat_restart(void *ctx)
 {
     (void)ctx;
     if (usbx_on && ru_usbx_active(&usbx)) {
-        usb_restart_req = 1u; /* U5: the end of a hand-over - the Ctrl+] b path (no watchdog: USB/CDC stay up) */
+        usb_restart_req = 1u; /* the end of a hand-over - the Ctrl+] b path (no watchdog: USB/CDC stay up) */
         return;
     }
     if (restart_req == 0u)
         restart_req = 1u;
 }
 
-/* ---- hard disk C: (U3 task 5; the host runner's wiring, test/host/rp2atu_host.c) ---- */
+/* ---- hard disk C: (the host runner's wiring, test/host/rp2atu_host.c) ---- */
 
 /* microsecond clock of the store and the cache (time-outs, step/wait maxima): the timer's low word, in RAM */
 static uint32_t __not_in_flash_func(clock_us32)(void *ctx)
@@ -593,7 +579,7 @@ static const char *hdd_state_name(uint8_t s)
     return s < sizeof names / sizeof names[0] ? names[s] : "?";
 }
 
-/* ---- battery clock (U6a; the host runner's wiring, test/host/rp2atu_host.c) ---- */
+/* ---- battery clock (the host runner's wiring, test/host/rp2atu_host.c) ---- */
 
 /* After a DS3231 call that started at t0 (core 0): a long one goes to rt as a block - the guest catches up its timer
  * ticks (inside a CPU port callback rt_after_block ends the running slice). */
@@ -762,23 +748,6 @@ static void hdd_open(void)
         con_printf("RP2ATU: C: %s\r\n", bi->nor_present ? "not supported (A: only)" : "none (no NOR)");
         return;
     }
-    /* QPI again if the start verified it; a failed entry is hardened: recovery + init (no QE write, no QPI) bring the
-     * chip back to its base mode, checked by its ID - else C: stays off */
-    if (bi->nor_qpi_ok) {
-        if (!(ru_nd_try_qpi_auto(&nor_nd) && nor_nd.mode == RU_ND_MODE_QPI)) {
-            const ru_nd_init_opts_t o = {false, false};
-            const int rc = ru_nd_init(&nor_nd, &o);
-            if (rc != RU_ND_OK || memcmp(nor_nd.id, bi->nor_jedec, 3u) != 0 || nor_nd.mode == RU_ND_MODE_QPI) {
-                bi->nor_supported = false;
-                bi->nor_reason = RU_NOR_REASON_INIT;
-                con_printf("RP2ATU: C: QPI entry failed, NOR not usable (%s), A: only\r\n", ru_nd_err_name(rc));
-                return;
-            }
-            bi->nor_qpi_ok = false;
-            con_printf("RP2ATU: C: QPI entry failed, NOR in %s\r\n", ru_nd_mode_name(nor_nd.mode));
-        }
-        bi->nor_mode = nor_nd.mode;
-    }
     ru_nor_t *nor = ru_nd_nor_bind(&nor_port, &nor_nd);
     if (nor == NULL) {
         bi->nor_supported = false;
@@ -791,23 +760,22 @@ static void hdd_open(void)
     const int rc = hdd_nor_open(&hdd_store, nor, bi->nor_jedec[2]);
     const uint32_t ms = (uint32_t)((time_us_64() - t0) / 1000u);
     hdd_cache_store_t st;
-    ru_psram_hdd_store(&st, qinfo.burst, RU_PSRAM_HDD_CACHE_BASE, HDD_CACHE_LINES_MAX);
+    ru_psram_hdd_store(&st, psram_burst, RU_PSRAM_HDD_CACHE_BASE, HDD_CACHE_LINES_MAX);
     if (rc != HDD_NOR_OK || !hdd_cache_init(&hdd_cache, &hdd_store, &st)) {
-        bi->nor_supported = false; /* box and board info as for a failed QPI entry */
+        bi->nor_supported = false; /* box and board info as for a NOR that did not come up */
         bi->nor_reason = RU_NOR_REASON_INIT;
         con_printf("RP2ATU: C: store open failed (%02Xh), A: only\r\n", (unsigned)rc);
         return;
     }
     hdd_cache_set_clock(&hdd_cache, clock_us32, NULL);
     hdd_on = true;
-    con_printf("RP2ATU: C: %s, %u x %u x %u = %lu sectors, NOR %s, open %lu ms (recovered %lu)%s%s\r\n",
+    con_printf("RP2ATU: C: %s, %u x %u x %u = %lu sectors, open %lu ms (recovered %lu)%s%s\r\n",
                hdd_state_name(plat_hdd_state(NULL)), (unsigned)hdd_store.g.cyl, (unsigned)hdd_store.g.heads,
-               (unsigned)hdd_store.g.spt, (unsigned long)hdd_store.g.sectors, ru_nd_mode_name(nor_nd.mode),
-               (unsigned long)ms, (unsigned long)hdd_store.st.recovered,
+               (unsigned)hdd_store.g.spt, (unsigned long)hdd_store.g.sectors, (unsigned long)ms, (unsigned long)hdd_store.st.recovered,
                hdd_store.fully_erased ? ", fully erased" : "", hdd_store.upload_incomplete ? ", upload incomplete" : "");
 }
 
-/* ---- drive B: (U5 task 6; the host runner's wiring, test/host/rp2atu_host.c) ---- */
+/* ---- drive B: (the host runner's wiring, test/host/rp2atu_host.c) ---- */
 
 static bool b_ready(void)
 {
@@ -924,7 +892,7 @@ static void b_open(void)
         return;
     ru_nor_t *port = bflash_port();
     hdd_cache_store_t st;
-    ru_psram_hdd_store(&st, qinfo.burst, RU_PSRAM_B_CACHE_BASE, BDRIVE_CACHE_LINES);
+    ru_psram_hdd_store(&st, psram_burst, RU_PSRAM_B_CACHE_BASE, BDRIVE_CACHE_LINES);
     hdd_nor_set_clock(&bdrv.hn, clock_us32, NULL); /* kept by the open */
     const uint64_t t0 = time_us_64();
     uint8_t s = bdrive_open(&bdrv, port, &st, settings_flash_image_end());
@@ -952,7 +920,7 @@ static void b_open(void)
                (unsigned long)(s == BDRIVE_READY ? bdrv.hn.st.recovered : 0u));
 }
 
-/* ---- USB hand-over (U5 task 6; usb_export.h / usb_msc.h, setup "USB: B: to PC" / "USB: C: to PC") ---- */
+/* ---- USB hand-over (usb_export.h / usb_msc.h, setup "USB: B: to PC" / "USB: C: to PC") ---- */
 
 /* the B: buffer = guest memory from RU_USBX_B_BUF_GUEST in the PSRAM (identity mapping), addressed directly */
 _Static_assert(RU_USBX_B_BUF_GUEST >= 0x100000u &&
@@ -1097,107 +1065,80 @@ static void usb_stats_line(const char *what)
 static bool st_read(void *ctx, uint32_t addr, uint8_t *dst, uint32_t n)
 {
     (void)ctx;
-    return ru_pp_qpi_read(addr, dst, n);
+    return ru_pp_read(addr, dst, n);
 }
 
 static bool st_write(void *ctx, uint32_t addr, const uint8_t *src, uint32_t n)
 {
     (void)ctx;
-    return ru_pp_qpi_write(addr, src, n);
+    return ru_pp_write(addr, src, n);
 }
 
-/* QPI path with the clock plan's timing at `level` (2-bit side-set layout, CS in the program - the bench's default),
- * then the start-up memory test. false: the line is printed; the caller retries at another level or halts. Called again
- * after a failure: ru_pp_pins_gpio ends a running QPI path and puts the chip back into SPI mode first. */
-static bool psram_start(ru_qspi_level_t level)
+static void mhz_text(uint32_t hz, char *b, size_t n)
 {
-    const char *lv = level == RU_QSPI_SAFE ? "safe" : "normal";
-    if (!ru_clock_plan_make_level(board_clock_khz(), level, &plan)) {
+    snprintf(b, n, "%lu.%02lu MHz", (unsigned long)(hz / 1000000u), (unsigned long)(hz / 10000u % 100u));
+}
+
+/* The bus with the clock plan's timing, the PSRAM's ID (bit-banged reset + 9Fh), then the start-up memory test.
+ * false: the line is printed; the caller halts (red LED code 1). A chip that does not answer with a good ID - also one
+ * an older firmware left in another mode - is never written. */
+static bool psram_start(void)
+{
+    if (!ru_clock_plan_make(board_clock_khz(), &plan)) {
         con_printf("RP2ATU: PSRAM: clk_sys %lu kHz is no operating point\r\n", (unsigned long)board_clock_khz());
         return false;
     }
-    ru_pp_qpi_cfg_t cfg = {plan.psram_period, plan.psram_wr_period, plan.psram_sample, plan.psram_sync_bypass, true,
-                           plan.psram_cs_high};
-    ru_pp_pins_gpio(); /* CS1/CS2 high (NOR parked), recovery sequence: chip in SPI mode */
-    if (!ru_pp_qpi_begin(&cfg, &qinfo)) {
-        con_printf("RP2ATU: PSRAM FAILED (%s): no QPI start (ID %02X %02X)\r\n", lv, qinfo.id[0], qinfo.id[1]);
+    const ru_bus_cfg_t cfg = {plan.bus_period, plan.bus_sample, plan.bus_sync_bypass};
+    ru_pp_info_t info;
+    if (!ru_pp_begin(&cfg, &info)) {
+        if (!ru_psram_id_ok(info.id[0], info.id[1]))
+            con_printf("RP2ATU: PSRAM: no answer (ID %02X %02X) - power the board off and on once\r\n", info.id[0],
+                       info.id[1]);
+        else
+            con_printf("RP2ATU: PSRAM FAILED: bus timing N %u d %u not usable (burst %lu)\r\n", plan.bus_period,
+                       plan.bus_sample, (unsigned long)info.burst);
         return false;
     }
-    if (!ru_psram_backend_line_ok(CACHE_LINE, qinfo.burst)) {
-        con_printf("RP2ATU: PSRAM FAILED (%s): burst %lu below the cache line (%u)\r\n", lv,
-                   (unsigned long)qinfo.burst, CACHE_LINE);
+    psram_burst = info.burst;
+    if (!ru_psram_backend_line_ok(CACHE_LINE, psram_burst)) {
+        con_printf("RP2ATU: PSRAM FAILED: burst %lu does not serve the cache line (%u)\r\n", (unsigned long)psram_burst,
+                   CACHE_LINE);
         return false;
     }
-    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, plan.psram_test_burst};
+    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, psram_burst};
     ru_psram_test_result_t r;
-    char d[160];
+    char d[160], f[24];
     uint64_t t0 = time_us_64();
     bool ok = ru_psram_test_run(&io, &r);
     rp2atu_psram_selftest_ms = (uint32_t)((time_us_64() - t0) / 1000u);
     ru_psram_test_describe(&r, d, sizeof d);
-    const bool inject = RP2ATU_QSPI_FAIL_NORMAL && level == RU_QSPI_NORMAL;
-    con_printf("RP2ATU: PSRAM QPI %s, %lu.%02lu MHz (N %u, d %u), burst %lu, self-test %s (%lu KB, %lu ms)%s\r\n", lv,
-               (unsigned long)(qinfo.sck_hz / 1000000u), (unsigned long)(qinfo.sck_hz / 10000u % 100u),
-               plan.psram_period, plan.psram_sample, (unsigned long)qinfo.burst, d,
+    mhz_text(info.sck_hz, f, sizeof f);
+    con_printf("RP2ATU: PSRAM SPI %s (N %u, d %u), burst %lu, self-test %s (%lu KB, %lu ms)\r\n", f, plan.bus_period,
+               plan.bus_sample, (unsigned long)psram_burst, d,
                (unsigned long)(RU_PSRAM_SIZE / RU_PSRAM_TEST_REGION * RU_PSRAM_TEST_BLOCK / 1024u),
-               (unsigned long)rp2atu_psram_selftest_ms, inject ? ", FAILED by RP2ATU_QSPI_FAIL_NORMAL" : "");
-    return ok && !inject;
+               (unsigned long)rp2atu_psram_selftest_ms);
+    return ok;
 }
 
 /* ---- NOR ---- */
 
-/* The read-path check's second half: the head sector (4 KB) read twice at the QSPI level in the current mode
- * (1-1-1 or 1-4-4) must be identical and equal to a slow bit-banged read (about 1 MHz) of the same bytes. */
-static bool nor_compare_head(ru_nd_dev_t *nd)
-{
-    static uint8_t a[256], b[256], c[256];
-    ru_nd_dev_t slow = *nd;
-    slow.bus = ru_ns_bus_bb();
-    slow.read_clocks_max = 0u;
-    for (uint32_t off = 0; off < 4096u; off += sizeof a) {
-        if (ru_nd_read(nd, off, a, sizeof a) != RU_ND_OK || ru_nd_read(nd, off, b, sizeof b) != RU_ND_OK ||
-            ru_nd_read(&slow, off, c, sizeof c) != RU_ND_OK)
-            return false;
-        if (memcmp(a, b, sizeof a) != 0 || memcmp(a, c, sizeof a) != 0)
-            return false;
-    }
-    return true;
-}
-
-/* NOR (U$2, CS2) start-up at `level` (the PSRAM passed its self-test there): recovery (resets, QPI exit), ID + SR2 +
- * SFDP signature, the policy (rp2atu/nor_policy.h), QE (written once for Winbond/GigaDevice if missing - never in the
- * test build), the read check, the QPI attempt. Nothing else is ever written to the NOR here. The chip is left in SPI
- * mode (the C: layer enters QPI itself); the board info gets the outcome. The PSRAM takes the bus back at its next
- * transfer (qspi_bus.h). No NOR / not supported is no error (A: needs none). Returns the final decision; retry_safe
- * asks the caller for the whole start-up again at the safe level. */
-static ru_nor_decision_t nor_start(ru_qspi_level_t level)
+/* NOR (CS2) start-up on the bus the PSRAM start loaded: reset + ID (ru_nd_init: an implausible ID - no chip, or one an
+ * older firmware left in another mode - writes nothing), the policy (rp2atu/nor_policy.h), the read check (nor_spi.h
+ * ru_ns_read_check). Nothing is ever written to the NOR here, its status registers are never written anywhere. The
+ * board info gets the outcome. No NOR, an unsupported one or a failed check is no error: C: stays off, A: works. */
+static void nor_start(void)
 {
     ru_board_info_t *bi = &rp2atu_board_info;
-    uint8_t id[3] = {0u, 0u, 0u};
-    uint8_t sr2 = 0u;
+    ru_nd_dev_t *const nd = &nor_nd; /* kept: C: (hdd_open) uses the device after the start */
     ru_nor_in_t in;
     ru_nor_decision_t dec;
     memset(&in, 0, sizeof in);
-    in.speed = QSPI_SPEED;
-    in.level = level;
-    in.qe_write_allowed = RP2ATU_TEST_MODE == 0; /* the test firmware never writes the NOR */
-    bi->nor_qe_blocked = false;
-    bi->nor_sck_khz = 0u;
-    ru_nd_dev_t *const nd = &nor_nd; /* kept: C: (hdd_open) uses the device after the start */
-    if (!ru_ns_set_timing(plan.nor_period, plan.nor_period, plan.nor_sample, plan.nor_sync_bypass)) {
-        con_printf("RP2ATU: NOR: timing N %u d %u not buildable, not probed\r\n", plan.nor_period, plan.nor_sample);
-        ru_board_info_set_nor(bi, id);
-        ru_nor_decide(&in, &dec);
-        return dec;
-    }
-    const ru_nd_bus_t b = ru_ns_bus_pio();
-    ru_nd_attach(nd, &b);
-    nd->read_clocks_max = (uint16_t)ru_ns_read_clocks_max(); /* interrupt-off budget of a read (nor_spi.h) */
-    int rc = ru_nd_recover(nd);
-    if (rc == RU_ND_OK)
-        rc = ru_nd_read_id(nd, id);
-    if (rc != RU_ND_OK)
-        memset(id, 0, sizeof id);
+    ru_ns_attach(nd); /* the interrupt-off budget holds from the first transaction on */
+    int rc = ru_nd_init(nd);
+    uint8_t id[3];
+    memcpy(id, nd->id, sizeof id);
+    if (rc != RU_ND_OK && rc != RU_ND_ERR_ID)
+        memset(id, 0, sizeof id); /* a refused transaction: as no chip */
     if (RP2ATU_NOR_PROBE_ID == NOR_PROBE_ABSENT) {
         memset(id, 0, sizeof id);
     } else if (RP2ATU_NOR_PROBE_ID == NOR_PROBE_UNSUPPORTED) {
@@ -1206,11 +1147,7 @@ static ru_nor_decision_t nor_start(ru_qspi_level_t level)
         id[2] = 0x19u;
     }
     ru_board_info_set_nor(bi, id);
-    bi->nor_sck_khz = plan.nor_sck_hz / 1000u;
     memcpy(in.jedec, id, sizeof id);
-    if (bi->nor_present && ru_nd_read_sr(nd, 2u, &sr2) != RU_ND_OK)
-        sr2 = 0u;
-    in.sr2 = sr2;
     ru_nor_decide(&in, &dec);
     if (!dec.supported) {
         bi->nor_supported = false;
@@ -1220,116 +1157,42 @@ static ru_nor_decision_t nor_start(ru_qspi_level_t level)
                        rc ? ru_nd_err_name(rc) : "");
         else
             con_printf("RP2ATU: NOR ID %02X %02X %02X: not supported (A: only)\r\n", id[0], id[1], id[2]);
-        return dec;
+        return;
     }
-
-    /* read check, part 1: the SFDP signature (5Ah, 1-bit, at the QSPI level's timing) */
-    uint8_t sig[4] = {0u, 0u, 0u, 0u};
-    bool sfdp = ru_nd_read_sfdp(nd, 0u, sig, sizeof sig) == RU_ND_OK && memcmp(sig, "SFDP", 4u) == 0;
-    const bool force_fail = RP2ATU_NOR_PROBE_ID == NOR_PROBE_READFAIL ||
-                            (RP2ATU_NOR_PROBE_ID == NOR_PROBE_READFAIL_NORMAL && level == RU_QSPI_NORMAL);
-    if (force_fail)
-        sfdp = false;
-
-    const ru_nd_init_opts_t opts = {dec.set_qe, false};
-    rc = ru_nd_init(nd, &opts);
     if (rc != RU_ND_OK) {
-        dec.supported = false;
-        dec.reason = RU_NOR_REASON_INIT;
         bi->nor_supported = false;
         bi->nor_reason = RU_NOR_REASON_INIT;
         con_printf("RP2ATU: NOR ID %02X %02X %02X: init failed (%s), A: only\r\n", id[0], id[1], id[2],
                    ru_nd_err_name(rc));
-        return dec;
+        return;
     }
-    if (nd->qe_written)
-        bi->nor_qe_written = true; /* sticky: a repeat at the safe level finds QE set */
-    bi->nor_qe_blocked = dec.qe_blocked;
-
-    /* part 2 (always, also with SFDP): the head sector against a bit-banged read; the SFDP probe is a 1-bit read and
-     * cannot show a marginal 1-4-4 read. Passes only if SFDP (when present) AND the compare agree. Limitation: a blank
-     * head sector (all FFh) makes the compare weak. Cost about 35 ms (16 x 256 B bit-banged at ~1 MHz). */
-    const bool cmp_ok = !force_fail && nor_compare_head(nd);
-    in.read = !cmp_ok ? RU_NOR_READ_COMPARE_BAD : (sfdp ? RU_NOR_READ_SFDP : RU_NOR_READ_COMPARE_OK);
+    in.read = RP2ATU_NOR_PROBE_ID == NOR_PROBE_READFAIL ? RU_NOR_READ_COMPARE_BAD : ru_ns_read_check(nd);
     ru_nor_decide(&in, &dec);
     bi->nor_check = dec.check;
     bi->nor_supported = dec.supported;
     bi->nor_reason = dec.reason;
-    /* the QPI attempt (verified against 1-4-4), then back to the base mode: the chip is not left in QPI */
-    bool qpi_ok = false;
-    if (dec.supported && dec.try_qpi)
-        qpi_ok = ru_nd_try_qpi_auto(nd) && nd->mode == RU_ND_MODE_QPI;
-    if (nd->mode == RU_ND_MODE_QPI) {
-        rc = ru_nd_exit_qpi(nd);
-        if (rc != RU_ND_OK) {
-            dec.supported = false;
-            dec.reason = RU_NOR_REASON_INIT;
-            bi->nor_supported = false;
-            bi->nor_reason = RU_NOR_REASON_INIT;
-            bi->nor_qpi_ok = false;
-            con_printf("RP2ATU: NOR ID %02X %02X %02X: QPI exit failed (%s), A: only\r\n", id[0], id[1], id[2],
-                       ru_nd_err_name(rc));
-            return dec;
-        }
-    }
-    bi->nor_qpi_ok = qpi_ok;
-    bi->nor_mode = qpi_ok ? RU_ND_MODE_QPI : nd->mode; /* nd->mode: QUAD or SPI (the base mode) after the exit */
-
-    const char *qe = bi->nor_qe_written ? "QE written (one-time)"
-                     : dec.qe_blocked   ? "QE missing, not written"
-                     : nd->mode == RU_ND_MODE_SPI ? "no QE"
-                                                 : "QE set";
-    const char *mode_txt = qpi_ok ? "QPI (verified; left in 1-4-4 until C: attaches)"
-                           : nd->mode == RU_ND_MODE_QUAD ? "1-4-4 (no QPI)" : "1-1-1 (no QPI)";
+    char f[24];
+    mhz_text(ru_bus_sck_hz(), f, sizeof f);
     if (dec.supported)
-        con_printf("RP2ATU: NOR ID %02X %02X %02X, %lu KB (%lu.%02lu MHz, N %u, d %u), mode %s, %s, read check ok (%s)\r\n",
-                   id[0], id[1], id[2], (unsigned long)(bi->nor_size_bytes / 1024u),
-                   (unsigned long)(plan.nor_sck_hz / 1000000u), (unsigned long)(plan.nor_sck_hz / 10000u % 100u),
-                   plan.nor_period, plan.nor_sample, mode_txt, qe, sfdp ? "SFDP + compare" : "compare");
+        con_printf("RP2ATU: NOR ID %02X %02X %02X, %lu KB, SPI %s, read check ok (%s)\r\n", id[0], id[1], id[2],
+                   (unsigned long)(bi->nor_size_bytes / 1024u), f,
+                   in.read == RU_NOR_READ_SFDP ? "SFDP + compare" : "compare");
     else
-        con_printf("RP2ATU: NOR ID %02X %02X %02X: read check FAILED at %s speed (%s), %s\r\n", id[0], id[1], id[2],
-                   level == RU_QSPI_SAFE ? "safe" : "normal", sfdp ? "SFDP ok, compare" : "no SFDP, compare",
-                   dec.retry_safe ? "trying safe speed for PSRAM and NOR" : "C: off, A: only");
-    return dec;
+        con_printf("RP2ATU: NOR ID %02X %02X %02X, SPI %s: read check FAILED, C: off, A: only\r\n", id[0], id[1],
+                   id[2], f);
 }
 
-/* The QSPI level (rp2atu/qspi_level.h) for PSRAM and NOR together: the PSRAM self-test at the start level, at auto once
- * more at safe after a failure; then the NOR start-up at the passing level - a failed NOR read check at auto/normal
- * moves BOTH chips to safe (PSRAM restarted and tested again, then the NOR check again; one common level,
- * design decision). Fills the board info's QSPI part; false = no level passed (the caller halts). */
-static bool qspi_start(void)
+/* PSRAM, then NOR, on the shared bus; fills the board info's bus part. false = the PSRAM did not pass (the caller
+ * halts). */
+static bool mem_start(void)
 {
-    ru_qspi_level_t lv = ru_qspi_start_level(QSPI_SPEED);
-    ru_qspi_step_t st;
-    for (;;) {
-        rp2atu_wd_poll(); /* each test pass (PSRAM self-test, NOR check) is well below the 8 s */
-        st = ru_qspi_after_test(QSPI_SPEED, lv, psram_start(lv));
-        rp2atu_wd_poll();
-        if (st.retry) {
-            con_printf("RP2ATU: PSRAM failed at normal speed, trying safe speed\r\n");
-            lv = st.level;
-            continue;
-        }
-        if (st.failed)
-            return false;
-        rp2atu_board_info.qspi_level = st.level;
-        rp2atu_board_info.psram_sck_khz = qinfo.sck_hz / 1000u;
-        const ru_nor_decision_t nd = nor_start(st.level);
-        if (nd.retry_safe) {
-            lv = RU_QSPI_SAFE;
-            continue;
-        }
-        break;
-    }
-    rp2atu_board_info.qspi_fallback = st.fallback;
-    if (st.fallback)
-        con_printf("RP2ATU: QSPI safe (fallback)\r\n");
-    else
-        con_printf("RP2ATU: QSPI %s (RP2ATU_QSPI_SPEED=%s)\r\n", st.level == RU_QSPI_SAFE ? "safe" : "normal",
-                   ru_qspi_speed_name(QSPI_SPEED));
-    const ru_led_alert_t alert = ru_qspi_alert(&st);
-    if (alert != RU_LED_ALERT_NONE)
-        ru_led_alert(alert, now_ms()); /* shows once the LED is bound (start of the machine) */
+    rp2atu_wd_poll(); /* the PSRAM self-test and the NOR check each stay well below the 8 s */
+    if (!psram_start())
+        return false;
+    rp2atu_board_info.bus_sck_khz = ru_bus_sck_hz() / 1000u;
+    rp2atu_wd_poll();
+    nor_start();
+    rp2atu_wd_poll();
     return true;
 }
 
@@ -1361,7 +1224,7 @@ static void print_stats(uint64_t boot_us, uint64_t dev0, uint64_t cyc0)
     hdd_stats_line("at exit"); /* C: counters and the core-0 stack */
     b_stats_line("at exit");
     usb_stats_line("at exit");
-    rtc_stats_line(); /* U6a */
+    rtc_stats_line();
     con_printf("[exit %ld]\r\n", (long)rp2atu_exit_code);
 }
 
@@ -1384,7 +1247,7 @@ int main(void)
     (void)ru_spsc_init(&con_ring, con_buf, sizeof con_buf);
     const term_core1_link_t link = {&card,      &key_ring, &con_ring, &reset_req, &con_ready, RP2ATU_TEST_MODE != 0,
                                     &stall_core0, &rtc_req};
-    usb_msc_glue_init(); /* U5: the LUN (no medium) before core 1 starts TinyUSB */
+    usb_msc_glue_init(); /* the LUN (no medium) before core 1 starts TinyUSB */
     board_wdog_core1_stack_fill(); /* core 1's stack high-water mark (USB line) */
     term_core1_launch(&link);
 
@@ -1407,8 +1270,8 @@ int main(void)
     }
     ru_board_info_clear(&rp2atu_board_info);
     rp2atu_board_info.sys_khz = board_clock_khz();
-    RP2ATU_C0_AT(RU_C0_QSPI);
-    if (!qspi_start()) {
+    RP2ATU_C0_AT(RU_C0_MEM);
+    if (!mem_start()) {
 #if RP2ATU_TEST_MODE
         con_printf("[exit %d]\r\n", EXIT_PSRAM);
 #endif
@@ -1426,7 +1289,7 @@ int main(void)
         .tags = cache_tags,
         .dirty = cache_dirty,
         .lru = cache_lru,
-        .backend = ru_psram_backend(),
+        .backend = ru_psram_backend(psram_burst),
     };
     if (!cache_init(&cache, &ccfg))
         fail("cache_init");
@@ -1463,11 +1326,11 @@ int main(void)
             rp2atu_wd_poll();
         bios_hdd_save_note(&bios, "");
     }
-    /* C: (U3 task 5): store + cache, attached by the state (needs bios.settings for "Hard Disk C:") */
+    /* C: store + cache, attached by the state (needs bios.settings for "Hard Disk C:") */
     RP2ATU_C0_AT(RU_C0_HDD_OPEN);
     hdd_open();
     hdd_attach();
-    /* B: (U5 task 6): the program flash region, first start = erase-all + empty disk (blocking, once per board) */
+    /* B: the program flash region, first start = erase-all + empty disk (blocking, once per board) */
     RP2ATU_C0_AT(RU_C0_B_OPEN);
     b_open();
     b_attach();
@@ -1477,7 +1340,7 @@ int main(void)
         ru_usbx_init(&usbx, &usb_msc_glue_msc, hdd_on ? &hdd_cache : NULL, b_ready() ? &bdrv : NULL, &mem);
         usbx_on = true;
     }
-    /* U6a: the battery clock's bus (recovery + I2C1); the chip is read right before the power-on (rtclock_start) */
+    /* the battery clock's bus (recovery + I2C1); the chip is read right before the power-on (rtclock_start) */
     rtc_i2c_init();
     rtclock_init(&rtc, rtc_i2c_bus());
     rtclock_set_read_only(&rtc, RTC_READ_ONLY); /* the test build only reads (RP2ATU_TEST_RTC_WRITE: it writes) */
@@ -1517,7 +1380,7 @@ int main(void)
         rp2atu_wd_poll();
 #endif
 
-    /* U6a: the battery clock - read as late as possible, so the CMOS clock starts close to the DS3231's second; without
+    /* the battery clock - read as late as possible, so the CMOS clock starts close to the DS3231's second; without
      * an answer no I2C access follows */
     RP2ATU_C0_AT(RU_C0_RTC);
     {
@@ -1554,7 +1417,7 @@ int main(void)
         uint8_t code;
         while (machine_key_space(&machine) >= TERM_CORE1_KEY_ROOM && ru_spsc_pop(&key_ring, &code))
             (void)machine_key(&machine, code);
-        /* U6a: DOS set the clock - into the DS3231 (~2 ms of I2C), before C:'s tick (a long step would age it) */
+        /* DOS set the clock - into the DS3231 (~2 ms of I2C), before C:'s tick (a long step would age it) */
         if (rtclock_pending(&rtc))
             rtc_poll_now();
         if (rtc_req) { /* CDC "rtc" (core 1's request) */
@@ -1566,7 +1429,7 @@ int main(void)
         if (hdd_on && restart_req == 0u)
             hdd_cache_tick(&hdd_cache, time_us_64());
         RP2ATU_C0_AT(RU_C0_MSC);
-        /* U5: the LUN's mailbox (one job at most; also outside a hand-over - it answers aborted jobs), then the
+        /* the LUN's mailbox (one job at most; also outside a hand-over - it answers aborted jobs), then the
          * hand-over's state machine */
         (void)ru_msc_service(&usb_msc_glue_msc);
         if (usbx_on) {
@@ -1593,11 +1456,11 @@ int main(void)
             reset_req = 0u;
             usb_restart_req = 0u;
             rp2atu_resets++;
-            rtc_poll_now(); /* U6a: a set just made is not lost */
+            rtc_poll_now(); /* a set just made is not lost */
             RP2ATU_C0_AT(RU_C0_FLUSH_C);
             hdd_flush_for_restart(); /* blocking, the machine stands */
             RP2ATU_C0_AT(RU_C0_FLUSH_B);
-            b_flush_for_restart();   /* U5: B: as well */
+            b_flush_for_restart();   /* B: as well */
             RP2ATU_C0_AT(RU_C0_RESET);
             if (usbx_on && ru_usbx_restart_due(&usbx))
                 usb_end(); /* the hand-over ends with this restart (-> OFF) */
@@ -1624,10 +1487,10 @@ int main(void)
         }
         if (restart_req == 1u) { /* setup F10: flush, let an erase in flight end, then the watchdog reboot */
             restart_req = 2u;
-            rtc_poll_now(); /* U6a: write a pending clock set */
+            rtc_poll_now(); /* write a pending clock set */
             RP2ATU_C0_AT(RU_C0_F10);
             hdd_flush_for_restart();
-            b_flush_for_restart(); /* U5: B:'s erases are synchronous - nothing in flight afterwards */
+            b_flush_for_restart(); /* B:'s erases are synchronous - nothing in flight afterwards */
             if (hdd_on) {
                 const uint32_t t0 = time_us_32();
                 while (hdd_nor_erasing(&hdd_store) && time_us_32() - t0 < RESTART_ERASE_WAIT_US)

@@ -1,6 +1,4 @@
-/* U2 task 3: rows for CGA, QSPI level and PSRAM clock, NOR flash from the board info; no stick/serial/speaker/
- * keyboard/build rows; U5 task 3 the row "Floppy B:".
- * bios_sysconf.c - the box "System Configuration" before the boot (behaviour: bios.h "System Configuration").
+/* bios_sysconf.c - the box "System Configuration" before the boot (behaviour: bios.h "System Configuration").
  * One table per column: a label and a function that formats the value
  * from the real state (machine, CMOS, BDA, settings, the platform's board info). Drawn straight into the text screen
  * (mode 3, page 0), row by row, without a page buffer.
@@ -9,23 +7,26 @@
  *   row 0 top frame, row 1 title (centred), row 2 separator with the divider at box column 37, rows 3 .. 2 + n the
  *   value rows (left: label at 2, ':' at 16, value at 18-35; right: label at 39, ':' at 53, value at 55-73 - a blank
  *   column before the divider and the right frame; longer values are cut), row 3 + n the bottom frame, the cursor at
- *   row 4 + n, column 0 (lower by one line per NOR note: "not supported (EF 40 19)", "read check failed", "QE bit set
- *   (one-time)", per C: note, U3 task 4: erase interrupted, incompatible format, incomplete upload, and the B: note,
- *   U5 task 3: incompatible format). 6 rows on each side (U6a: the right column got "RTC"; bottom frame row 9, cursor row 10).
- * Floppy B: (U5 task 3): "720 KB (flash)" (attached, size from the medium), "incompatible" (a B: of another
+ *   row 4 + n, column 0 (lower by one line per NOR note: "not supported (EF 40 19)", "read check failed", "init
+ *   failed", per C: note: erase interrupted, incompatible format, incomplete upload, and the B: note: incompatible
+ *   format). 6 rows on the left, 5 on the right (bottom frame row 9, cursor row 10).
+ * Floppy B: "720 KB (flash)" (attached, size from the medium), "incompatible" (a B: of another
  * format, not attached; note "B: incompatible format - not attached" under the box), "not attached" (the
  * firmware image overlaps the B: region or a flash error; note "B: not attached - firmware image overlaps B:" resp.
  * "B: not attached - flash error"), "None".
- * Hard Disk C: (U3 task 4): "15.75 MB" (attached, size in MiB), "15.75 MB (empty)" (blank chip), "incomplete
+ * Hard Disk C: "15.75 MB" (attached, size in MiB), "15.75 MB (empty)" (blank chip), "incomplete
  * upload", "incompatible format", "erase interrupted", "Off", "none (no NOR)", "not supported". Boot Order: the setting,
  * "(no C:)" behind an order with C: only when there is no C: to boot from.
- * RTC (U6a task 2; the label is 3 characters because "Real-Time Clock" does not fit the label column):
+ * PSRAM: "8 MB SPI 50.40 MHz" (size and the bus SCK from the board info), "-" without it.
+ * NOR Flash: "W25Q128 16 MB" (name and size), "not found", "not supported", "read check failed", "init failed".
+ * RTC (the label is 3 characters because "Real-Time Clock" does not fit the label column):
  * "DS3231" (valid time), "DS3231 invalid" (OSF, invalid registers, read error; note "RTC: time invalid - set it with
  * DATE and TIME" under the box), "None" (no chip / no platform hook); the state comes from bios_platform_t.rtc_state. */
 #include <stdio.h>
 #include <string.h>
 
 #include "rp2atu/bios_internal.h"
+#include "rp2atu/psram/psram_cmd.h"
 
 #define BOX_X 2u
 #define BOX_W 76u
@@ -166,30 +167,19 @@ static void val_boot(bios_t *b, char *out, size_t n)
              with_c && bios_hdd_count(b) == 0u ? " (no C:)" : "");
 }
 
-static void val_qspi(bios_t *b, char *out, size_t n)
-{
-    const ru_board_info_t *bi = b->plat.board;
-    if (bi == NULL)
-        snprintf(out, n, "-");
-    else if (bi->qspi_level == RU_QSPI_SAFE)
-        snprintf(out, n, "%s", bi->qspi_fallback ? "Safe (auto)" : "Safe");
-    else
-        snprintf(out, n, "Normal");
-}
-
+/* "8 MB SPI 50.40 MHz": the PSRAM size and the SCK of the SPI bus (18 characters; the value column holds 19) */
 static void val_psram(bios_t *b, char *out, size_t n)
 {
     const ru_board_info_t *bi = b->plat.board;
-    if (bi == NULL || bi->psram_sck_khz == 0u)
+    if (bi == NULL || bi->bus_sck_khz == 0u)
         snprintf(out, n, "-");
     else
-        snprintf(out, n, "%lu.%02lu MHz", (unsigned long)(bi->psram_sck_khz / 1000u),
-                 (unsigned long)(bi->psram_sck_khz / 10u % 100u));
+        snprintf(out, n, "%lu MB SPI %lu.%02lu MHz", (unsigned long)(RU_PSRAM_SIZE >> 20),
+                 (unsigned long)(bi->bus_sck_khz / 1000u), (unsigned long)(bi->bus_sck_khz / 10u % 100u));
 }
 
-/* "W25Q128 16 MB QPI" (Winbond EFh 40h/70h; the last word = the mode: SPI 1-1-1, QUAD 1-4-4, QPI 4-4-4), else "xxxxxx"
- * (JEDEC ID) and the size from the capacity code; "not found", "not supported" (A: only), "read check failed", "init
- * failed". The SCK is in the start line only (the value column holds 19 characters). */
+/* "W25Q128 16 MB" (Winbond EFh 40h/70h), else "xxxxxx" (JEDEC ID) and the size from the capacity code; "not found",
+ * "not supported" (A: only), "read check failed", "init failed". */
 static void val_nor(bios_t *b, char *out, size_t n)
 {
     const ru_board_info_t *bi = b->plat.board;
@@ -220,8 +210,7 @@ static void val_nor(bios_t *b, char *out, size_t n)
         snprintf(sz, sizeof sz, " %lu KB", (unsigned long)(size >> 10));
     else
         sz[0] = 0;
-    const char *mode = bi->nor_qpi_ok ? "QPI" : bi->nor_mode == RU_ND_MODE_QUAD ? "QUAD" : "SPI";
-    snprintf(out, n, "%s%s %s", name, sz, mode);
+    snprintf(out, n, "%s%s", name, sz);
 }
 
 static uint8_t rtc_state(bios_t *b)
@@ -251,8 +240,7 @@ static const sysconf_row_t left[] = {
 static const sysconf_row_t right[] = {
     {"Hard Disk C:", val_hdd},
     {"Boot Order", val_boot},
-    {"QSPI Speed", val_qspi},
-    {"PSRAM Clock", val_psram},
+    {"PSRAM", val_psram},
     {"NOR Flash", val_nor},
     {"RTC", val_rtc},
 };
@@ -327,10 +315,6 @@ void bios_sysconf_show(bios_t *b)
                          bi->nor_jedec[2]);
             bios_text_put(b, row++, 0u, note, ATTR_BOX);
         }
-        if (bi->nor_qe_written)
-            bios_text_put(b, row++, 0u, "NOR: QE bit set (one-time)", ATTR_BOX);
-        else if (bi->nor_qe_blocked)
-            bios_text_put(b, row++, 0u, "NOR: QE bit missing (not written)", ATTR_BOX);
     }
     switch (bios_hdd_state(b)) { /* U3 task 4: notes on C: */
     case BIOS_HDD_ERASE_PENDING:

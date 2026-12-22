@@ -8,7 +8,7 @@
 
 /* The NOR port (rp2atu/nor.h) over the NOR driver (nor_dev.h). Pure
  * core: the board binds its driver, the host tests bind the chip model.
- *   read  -> ru_nd_read (the driver's fast read of its mode: QPI EBh 4-4-4, else 1-4-4 / 1-1-1, chunked)
+ *   read  -> ru_nd_read (0Bh fast read, chunked)
  *   prog  -> ru_nd_program (page-wise: WREN, program, BUSY poll with RU_ND_TMO_PP_US; a range across a page end is
  *            split there - the chip never wraps inside a page; more lenient than nor.h's rule, see there)
  *   erase -> ru_nd_erase_sector (4 KB = RU_NOR_BLOCK, aligned; BUSY poll with RU_ND_TMO_SE_US)

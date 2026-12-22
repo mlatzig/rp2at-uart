@@ -5,7 +5,7 @@
     {
       "name": "default",
       "displayName": "Pico",
-      "description": "Firmware (rp2atu, rp2atu_test, bench) in build/. Pico SDK from PICO_SDK_PATH (environment or cache), arm-none-eabi-gcc from PICO_TOOLCHAIN_PATH or PATH. Debug is the tested configuration: SDK code -Og, the emulator core -O3 and the QPI paths -O2 are set in CMakeLists.txt.",
+      "description": "Firmware (rp2atu, rp2atu_test, bench) in build/. Pico SDK from PICO_SDK_PATH (environment or cache), arm-none-eabi-gcc from PICO_TOOLCHAIN_PATH or PATH. Debug is the tested configuration: SDK code -Og, the emulator core -O3 and the memory bus paths -O2 are set in CMakeLists.txt.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {

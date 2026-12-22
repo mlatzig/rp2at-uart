@@ -2,36 +2,41 @@
 
 ### Diagram B: hard disk C: (SPI NOR flash)
 
-Optional. A NOR flash chip holds hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It sits on the same bus as the PSRAM: SCLK and SIO0-SIO3 go to both chips, only the chip select is separate (GP7). Keep the PSRAM wiring of step 1 as it is.
+Optional. A NOR flash chip holds hard disk C: (W25Q32 = 4 MB, W25Q64 = 8 MB, W25Q128 = 16 MB). It sits on the same bus as the PSRAM: SCLK, MOSI and MISO go to both chips, only the chip select is separate (GP7). Keep the PSRAM wiring of step 1 as it is.
 
 | # | Wire | RP2040-Zero | Signal | Module pin | Pull-up |
 |---|---|---|---|---|---|
 | 1 | red | 3V3 | 3.3 V supply | NOR flash: VCC (pin 8) | - |
 | 2 | black | GND | ground | NOR flash: GND (pin 4) | - |
 | 3 | gold | GP2 | SCLK (clock); shared with the PSRAM: second wire on the same Zero pin | NOR flash: CLK (pin 6) | - |
-| 4 | green | GP3 | SIO0 (data 0); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DI / IO0 (pin 5) | - |
-| 5 | blue | GP4 | SIO1 (data 1); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DO / IO1 (pin 2) | - |
-| 6 | purple | GP5 | SIO2 (data 2); shared with the PSRAM: second wire on the same Zero pin | NOR flash: /WP / IO2 (pin 3) | 10 kΩ pull-up to 3V3 (from step 1) |
-| 7 | brown | GP6 | SIO3 (data 3); shared with the PSRAM: second wire on the same Zero pin | NOR flash: /HOLD / IO3 (pin 7) | 10 kΩ pull-up to 3V3 (from step 1) |
-| 8 | pink | GP7 | CS2 (chip select of the NOR, active low); new line, only to the NOR | NOR flash: /CS (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
+| 4 | green | GP3 | MOSI (data from the Zero to the chip); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DI / IO0 (pin 5) | - |
+| 5 | blue | GP4 | MISO (data from the chip to the Zero); shared with the PSRAM: second wire on the same Zero pin | NOR flash: DO / IO1 (pin 2) | - |
+| 6 | pink | GP7 | CS2 (chip select of the NOR, active low); new line, only to the NOR | NOR flash: /CS (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
 
-Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash.
+Nothing else; GP1 (CS of the PSRAM) does not go to the NOR flash, GP5 and GP6 stay unconnected.
+
+**Pins tied to 3V3**
+
+Connect these chip pins straight to 3V3 (no resistor, no wire to the Zero):
+
+| Chip pin | Connect to | Why | On the author's board |
+|---|---|---|---|
+| NOR flash: /WP / IO2 (pin 3) | 3V3 | write protect, active low: a low level blocks writes to the status registers | pin 3 on GP5, 10 kΩ R6 to 3V3 |
+| NOR flash: /HOLD / IO3 (pin 7) | 3V3 | hold, active low: a low level pauses the chip | pin 7 on GP6, 10 kΩ R2 to 3V3 |
 
 **Pull-up resistors**
 
 | Line | Pull-up | Why | On the author's board |
 |---|---|---|---|
-| SIO2 (GP5) | 10 kΩ pull-up to 3V3 (from step 1) | already fitted in step 1 (one pull-up per bus line serves both chips) | R6 |
-| SIO3 (GP6) | 10 kΩ pull-up to 3V3 (from step 1) | already fitted in step 1 (one pull-up per bus line serves both chips) | R2 |
 | CS2 (GP7) | 10 kΩ pull-up to 3V3 | keeps the NOR switched off while the Zero starts and while the PSRAM talks | R7 |
 
-CS2 needs its own 10 kΩ pull-up to 3V3 (keeps the NOR switched off while the Zero starts and while the PSRAM talks). The pull-ups on SIO2 and SIO3 exist only once per bus: the ones from step 1 serve both chips, do not add a second pair (a module that brings its own is fine, too). Many modules already have these resistors - check your module; if it has none, add them.
+CS2 needs its own 10 kΩ pull-up to 3V3 (keeps the NOR switched off while the Zero starts and while the PSRAM talks). Many modules already have these resistors - check your module; if it has none, add them.
 
 **Power**
 
-- The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them).
+- The module's VCC goes to the Zero's 3V3 pin, GND to GND (both chips share them). Pins 3 and 7 of the chip go to the same 3V3.
 - A 100 nF capacitor between VCC and GND, close to the chip (many modules already have one; otherwise add it).
 
 **Check your module**
 
-- **NOR flash module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SIO0 = SI = DI = IO0, SIO1 = SO = DO = IO1, SIO2 = WP = /WP = IO2, SIO3 = HOLD = /HOLD = IO3. The pin numbers in the table are the pins of the SOP-8 chip. /WP and /HOLD must not be tied to VCC on the module - some W25Q modules do that; such a module cannot run in quad mode unless you cut that connection. Tested: W25Q128FV.
+- **NOR flash module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SI = DI = SIO0 = IO0 (MOSI, data into the chip), SO = DO = SIO1 = IO1 (MISO, data out of the chip), /WP = WP = SIO2 = IO2 (pin 3), /HOLD = HOLD = SIO3 = IO3 (pin 7). The pin numbers in the table are the pins of the SOP-8 chip. Modules that already tie /WP and /HOLD to VCC are fine as they are. Tested: W25Q128FV.

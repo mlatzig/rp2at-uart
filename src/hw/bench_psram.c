@@ -1,5 +1,7 @@
-/* bench_psram.c - bench command group `p`: PSRAM (APS6404L, CS1 GP1) over QPI on the shared bus, diagnosis, timing
- * sweeps, soak. Every command ends with exactly one "ok: ..." / "FAIL: ..." line (tools/uartctl.py waits for it). */
+/* bench_psram.c - bench command group `p`: the PSRAM (APS6404L, CS1 GP1) on the shared 1-bit SPI bus - ID, pattern
+ * tests with bit statistics, the firmware's self-test, soak, pads, the bus timing (`p use`, shared with `n use`) and the
+ * diagnosis (bench_diag.c). Every command ends with exactly one "ok: ..." / "FAIL: ..." line (tools/uartctl.py waits for
+ * it). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,92 +11,214 @@
 #include "rp2atu/port/bench_psram.h"
 #include "rp2atu/port/board_clock.h"
 #include "rp2atu/port/nor_spi.h"
+#include "rp2atu/port/psram_port.h"
+#include "rp2atu/port/spi_bus.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/ssi.h"
-#include "hardware/vreg.h"
+#include "hardware/structs/systick.h"
 #include "pico/stdlib.h"
-#include "rp2atu/port/qspi_bus.h"
+#include "rp2atu/nordrv/nor_cmd.h"
 #include "rp2atu/psram/clock_plan.h"
 #include "rp2atu/psram/psram_cmd.h"
-#include "rp2atu/psram/psram_prog.h"
 #include "rp2atu/psram/psram_scan.h"
 #include "rp2atu/psram/psram_test.h"
+#include "rp2atu/psram/spi_prog.h"
 
-static ru_clock_plan_t plan;     /* PSRAM timing: the operating point at ps_level */
-static ru_clock_plan_t nor_plan; /* NOR timing: the operating point at nor_level */
-/* U2: `p safe` / `p normal` and `n safe` / `n normal` switch the PSRAM's and the NOR's timing level (clock_plan.h) */
-static ru_qspi_level_t ps_level = RU_QSPI_NORMAL, nor_level = RU_QSPI_NORMAL;
-static bool cs_in_program = true; /* `p layout`: 2-bit side-set layout first */
-static ru_pp_qpi_cfg_t cfg;
-static ru_pp_qpi_info_t qinfo;
+static ru_clock_plan_t plan; /* the operating point of the current clk_sys */
+static bool plan_ok;
+static ru_bus_cfg_t cfg; /* the bench timing: the plan's, or what `p use` / `n use` set */
 static uint32_t seed = 1u;
 static uint8_t last_id[8];
 static bool have_id;
+static uint32_t win_max_cycles, win_max_bytes;
 
 static uint32_t ms_now(void)
 {
     return to_ms_since_boot(get_absolute_time());
 }
 
-static unsigned vreg_mv(void)
+static void mhz_text(uint32_t hz, char *b, size_t n)
 {
-    unsigned v = (unsigned)vreg_get_voltage();
-    return v <= 15u ? 550u + 50u * v : 0u;
+    snprintf(b, n, "%lu.%02lu MHz", (unsigned long)(hz / 1000000u), (unsigned long)(hz / 10000u % 100u));
 }
 
-static const char *level_name(ru_qspi_level_t l)
+static void us_text(uint32_t ns, char *b, size_t n)
 {
-    return l == RU_QSPI_SAFE ? "safe" : "normal";
+    snprintf(b, n, "%lu.%02lu us", (unsigned long)(ns / 1000u), (unsigned long)(ns / 10u % 100u));
 }
 
-/* plan and nor_plan for the current clk_sys at the selected levels; false = no operating point (plans unchanged) */
-static bool make_plans(void)
+/* ---- bus timing ---- */
+
+static bool make_plan(void)
 {
     const uint32_t khz = clock_get_hz(clk_sys) / 1000u;
-    ru_clock_plan_t p, n;
-    if (!ru_clock_plan_make_level(khz, ps_level, &p) || !ru_clock_plan_make_level(khz, nor_level, &n)) {
+    plan_ok = ru_clock_plan_make(khz, &plan);
+    if (!plan_ok)
         printf("warning: clk_sys %lu Hz is no operating point\n", (unsigned long)clock_get_hz(clk_sys));
+    return plan_ok;
+}
+
+bool bench_bus_plan(ru_bus_cfg_t *c)
+{
+    if (!plan_ok)
         return false;
-    }
-    plan = p;
-    nor_plan = n;
+    c->period = plan.bus_period;
+    c->sample = plan.bus_sample;
+    c->sync_bypass = plan.bus_sync_bypass;
     return true;
 }
 
-/* the plan's timing (operating point) with the selected layout */
-static ru_pp_qpi_cfg_t plan_cfg(void)
+void bench_bus_cfg(ru_bus_cfg_t *c)
 {
-    ru_pp_qpi_cfg_t c;
-    c.rd_period = plan.psram_period;
-    c.wr_period = plan.psram_wr_period;
-    c.sample = plan.psram_sample;
-    c.sync_bypass = plan.psram_sync_bypass;
-    c.cs_in_program = cs_in_program;
-    c.cs_high = plan.psram_cs_high;
-    return c;
+    *c = cfg;
 }
 
-/* cfg = the plan's timing (start, clock change, `p use default`); `p use` overrides it */
-static void cfg_from_plan(void)
+bool bench_bus_use(const ru_bus_cfg_t *c)
 {
-    cfg = plan_cfg();
+    if (!ru_bus_begin(c))
+        return false;
+    cfg = *c;
+    bench_nor_timing_changed();
+    return true;
 }
 
-static uint32_t cfg_burst(const ru_pp_qpi_cfg_t *c)
+void bench_bus_text(const ru_bus_cfg_t *c, char *buf, unsigned n)
 {
-    return ru_psram_max_burst_periods(clock_get_hz(clk_sys), c->wr_period, c->rd_period);
+    char f[24];
+    mhz_text(c->period ? clock_get_hz(clk_sys) / c->period : 0u, f, sizeof f);
+    snprintf(buf, n, "N %u d %u sync %s (%s)", c->period, c->sample, c->sync_bypass ? "bypass" : "on", f);
 }
 
-static void print_clock_line(const char *prefix)
+uint32_t bench_psram_burst(void)
 {
-    uint32_t sys = clock_get_hz(clk_sys);
-    unsigned mv = vreg_mv();
-    unsigned div = (unsigned)ssi_hw->baudr;
-    uint32_t fl = div ? sys / div : 0u;
-    printf("%sclock %lu MHz (clk_sys %lu Hz, PLL %lu MHz / %u / %u, core %u.%02u V, flash SCK %lu.%01lu MHz = sys/%u, "
+    return ru_psram_pow2_burst(ru_pp_burst());
+}
+
+void bench_cmd_use(const char *cmd, char **w, unsigned n)
+{
+    ru_bus_cfg_t c = cfg;
+    char *e;
+    if (n == 1u && strcmp(w[0], "default") == 0) {
+        if (!bench_bus_plan(&c)) {
+            bench_fail("%s default: no operating point", cmd);
+            return;
+        }
+    } else if (n >= 2u && n <= 3u) {
+        c.period = (unsigned)strtoul(w[0], &e, 10);
+        if (*e != '\0')
+            n = 0u;
+        c.sample = (unsigned)strtoul(w[1], &e, 10);
+        if (*e != '\0')
+            n = 0u;
+        c.sync_bypass = n == 3u && strcmp(w[2], "bypass") == 0;
+        if (n == 3u && !c.sync_bypass && strcmp(w[2], "on") != 0)
+            n = 0u;
+    } else {
+        n = 0u;
+    }
+    if (n == 0u) {
+        bench_fail("%s N d [on|bypass] | %s default", cmd, cmd);
+        return;
+    }
+    if (!bench_bus_use(&c)) {
+        bench_fail("%s: N %u d %u not buildable (N %u..%u, d < 2N)", cmd, c.period, c.sample, RU_SPI_PROG_PERIOD_MIN,
+                   RU_SPI_PROG_PERIOD_MAX);
+        return;
+    }
+    char t[64];
+    bench_bus_text(&cfg, t, sizeof t);
+    const uint32_t rc = ru_ns_read_clocks_max(), hdr = 8u * RU_ND_HDR_MAX;
+    bench_ok("%s %s: PSRAM burst %lu, NOR %lu bytes per read (one timing for both chips)", cmd, t,
+             (unsigned long)bench_psram_burst(), (unsigned long)(rc > hdr ? (rc - hdr) / 8u : 0u));
+}
+
+bool bench_psram_up(const char *cmd)
+{
+    ru_pp_info_t info;
+    const bool ok = ru_pp_begin(&cfg, &info);
+    memcpy(last_id, info.id, sizeof last_id);
+    have_id = true;
+    if (!ok) {
+        bench_print_id(info.id);
+        if (!ru_psram_id_ok(info.id[0], info.id[1]))
+            bench_fail("%s: PSRAM does not answer (bad ID)", cmd);
+        else
+            bench_fail("%s: bus timing not usable (burst %lu)", cmd, (unsigned long)info.burst);
+        return false;
+    }
+    return true;
+}
+
+/* ---- windows ---- */
+
+void bench_tick_start(void)
+{
+    systick_hw->csr = 0u;
+    systick_hw->rvr = 0x00FFFFFFu;
+    systick_hw->cvr = 0u;
+    systick_hw->csr = 5u; /* processor clock, enabled, no interrupt */
+}
+
+void bench_tick_stop(void)
+{
+    systick_hw->csr = 0u;
+}
+
+void bench_win_reset(void)
+{
+    win_max_cycles = 0u;
+    win_max_bytes = 0u;
+}
+
+void bench_win_note(uint32_t c, uint32_t bytes)
+{
+    if (c > win_max_cycles) {
+        win_max_cycles = c;
+        win_max_bytes = bytes;
+    }
+}
+
+uint32_t bench_win_max_ns(void)
+{
+    return (uint32_t)((uint64_t)win_max_cycles * 1000000000u / clock_get_hz(clk_sys));
+}
+
+uint32_t bench_win_sck_per_byte_x100(void)
+{
+    const uint32_t sck = ru_bus_sck_hz();
+    if (win_max_bytes == 0u || sck == 0u)
+        return 0u;
+    return (uint32_t)((uint64_t)win_max_cycles * 100u * sck / ((uint64_t)win_max_bytes * clock_get_hz(clk_sys)));
+}
+
+bool bench_ps_read(uint32_t addr, uint8_t *dst, uint32_t n)
+{
+    if (!ru_pp_read(addr, dst, n))
+        return false;
+    bench_win_note(ru_bus_cycles, RU_PSRAM_READ_HDR_LEN + n);
+    return true;
+}
+
+bool bench_ps_write(uint32_t addr, const uint8_t *src, uint32_t n)
+{
+    if (!ru_pp_write(addr, src, n))
+        return false;
+    bench_win_note(ru_bus_cycles, RU_PSRAM_WRITE_HDR_LEN + n);
+    return true;
+}
+
+/* ---- output helpers ---- */
+
+static void print_clock_line(void)
+{
+    const uint32_t sys = clock_get_hz(clk_sys);
+    const unsigned mv = board_clock_vreg_mv();
+    const unsigned div = (unsigned)ssi_hw->baudr;
+    const uint32_t fl = div ? sys / div : 0u;
+    printf("clock %lu MHz (clk_sys %lu Hz, PLL %lu MHz / %u / %u, core %u.%02u V, flash SCK %lu.%01lu MHz = sys/%u, "
            "clk_peri %lu Hz)\n",
-           prefix, (unsigned long)(sys / 1000000u), (unsigned long)sys, (unsigned long)(plan.vco_khz / 1000u),
-           plan.postdiv1, plan.postdiv2, mv / 1000u, (mv % 1000u) / 10u, (unsigned long)(fl / 1000000u),
+           (unsigned long)(sys / 1000000u), (unsigned long)sys, (unsigned long)(plan.vco_khz / 1000u), plan.postdiv1,
+           plan.postdiv2, mv / 1000u, (mv % 1000u) / 10u, (unsigned long)(fl / 1000000u),
            (unsigned long)(fl / 100000u % 10u), div, (unsigned long)clock_get_hz(clk_peri));
 }
 
@@ -108,618 +232,479 @@ void bench_print_id(const uint8_t id[8])
 
 static void print_pads(void)
 {
-    ru_pp_pads_t p;
-    ru_pp_pads_get(&p);
-    printf("pads: SCK %u mA %s, SIO %u mA %s, Schmitt %s\n", p.sck_ma, p.sck_fast ? "fast" : "slow", p.sio_ma,
-           p.sio_fast ? "fast" : "slow", p.schmitt ? "on" : "off");
+    ru_bus_pads_t p;
+    ru_bus_pads_get(&p);
+    printf("pads: SCK %u mA %s, MOSI/MISO %u mA %s, Schmitt %s\n", p.sck_ma, p.sck_fast ? "fast" : "slow", p.data_ma,
+           p.data_fast ? "fast" : "slow", p.schmitt ? "on" : "off");
 }
 
-static void print_cfg(void)
+static void print_bus(void)
 {
-    uint32_t sys = clock_get_hz(clk_sys);
-    printf("QPI: read N %u (SCK %lu.%02lu MHz), write N %u, sample %u, synchronisers %s, layout %s, CS high %u clocks, "
-           "burst %lu (test %lu)\n",
-           cfg.rd_period, (unsigned long)(sys / cfg.rd_period / 1000000u),
-           (unsigned long)(sys / cfg.rd_period / 10000u % 100u), cfg.wr_period, cfg.sample,
-           cfg.sync_bypass ? "bypassed" : "on", cfg.cs_in_program ? "cs (2-bit side-set)" : "soft (software CS)",
-           cfg.cs_high, (unsigned long)cfg_burst(&cfg), (unsigned long)ru_psram_pow2_burst(cfg_burst(&cfg)));
+    ru_bus_cfg_t c, pc;
+    unsigned len;
+    char t[64], tp[64];
+    ru_bus_get(&c, &len);
+    bench_bus_text(&c, t, sizeof t);
+    if (bench_bus_plan(&pc))
+        bench_bus_text(&pc, tp, sizeof tp);
+    else
+        snprintf(tp, sizeof tp, "none");
+    printf("bus: %s, program %u instructions (plan %s), PSRAM burst %lu, NOR %lu SCK clocks per read\n", t, len, tp,
+           (unsigned long)bench_psram_burst(), (unsigned long)ru_ns_read_clocks_max());
 }
 
-/* ---- QPI on demand ---- */
+/* ---- pattern tests with bit statistics ---- */
 
-static bool qpi_up(void)
+typedef struct {
+    ru_psram_scan_t s;
+    uint32_t xfers, bad_xfers; /* read transactions, those with a wrong byte */
+    uint32_t f10, f01;         /* wrong bits read 0 instead of 1 / 1 instead of 0 */
+    uint32_t later, earlier;   /* bad transactions whose whole bit stream is shifted by one bit */
+} scan1_t;
+
+static unsigned bit_at(const uint8_t *b, uint32_t k)
 {
-    if (ru_pp_qpi_active())
-        return true;
-    if (!ru_pp_qpi_begin(&cfg, &qinfo)) {
-        memcpy(last_id, qinfo.id, sizeof last_id);
-        have_id = true;
-        bench_print_id(qinfo.id);
-        printf("FAIL: QPI start (bad ID or program not buildable)\n");
-        return false;
-    }
-    memcpy(last_id, qinfo.id, sizeof last_id);
-    have_id = true;
+    return (b[k >> 3] >> (7u - (k & 7u))) & 1u;
+}
+
+/* got = want one bit later (later) or one bit earlier (!later), the first / last bit not compared */
+static bool shifted(const uint8_t *want, const uint8_t *got, uint32_t n, bool later)
+{
+    for (uint32_t k = 1u; k < 8u * n; k++)
+        if (later ? bit_at(got, k) != bit_at(want, k - 1u) : bit_at(got, k - 1u) != bit_at(want, k))
+            return false;
     return true;
 }
 
-bool bench_nor_apply_plan(void)
+/* write total bytes of pattern, read them back and compare (statistics in r) */
+static bool scan1_run(uint32_t burst, uint32_t total, scan1_t *r)
 {
-    return ru_ns_set_timing(nor_plan.nor_period, nor_plan.nor_period, nor_plan.nor_sample, nor_plan.nor_sync_bypass);
-}
-
-bool bench_nor_set_level(ru_qspi_level_t level)
-{
-    const ru_qspi_level_t old = nor_level;
-    nor_level = level;
-    if (!make_plans()) {
-        nor_level = old;
-        return false;
-    }
-    return bench_nor_apply_plan();
-}
-
-bool bench_nor_normal_timing(unsigned *period, unsigned *sample, bool *sync_bypass)
-{
-    ru_clock_plan_t n;
-    if (!ru_clock_plan_make_level(clock_get_hz(clk_sys) / 1000u, RU_QSPI_NORMAL, &n))
-        return false;
-    *period = n.nor_period;
-    *sample = n.nor_sample;
-    *sync_bypass = n.nor_sync_bypass;
-    return true;
-}
-
-const char *bench_nor_level_name(void)
-{
-    return level_name(nor_level);
-}
-
-bool bench_qpi_up(void)
-{
-    return qpi_up();
-}
-
-uint32_t bench_qpi_burst(void)
-{
-    return ru_psram_pow2_burst(cfg_burst(&cfg));
-}
-
-/* ---- whole-chip pattern scan ---- */
-
-typedef bool (*rd_fn)(uint32_t, uint8_t *, uint32_t);
-typedef bool (*wr_fn)(uint32_t, const uint8_t *, uint32_t);
-
-static bool scan_chip(rd_fn rd, wr_fn wr, void (*sync)(void), uint32_t burst, ru_psram_scan_t *s, uint32_t *ms_w,
-                      uint32_t *ms_r, uint32_t total)
-{
-    uint8_t buf[RU_PSRAM_MAX_XFER];
-    ru_psram_scan_init(s, seed++);
-    uint32_t t0 = ms_now();
+    uint8_t buf[RU_PSRAM_MAX_XFER], want[RU_PSRAM_MAX_XFER];
+    memset(r, 0, sizeof *r);
+    ru_psram_scan_init(&r->s, seed++);
     for (uint32_t a = 0; a < total; a += burst) {
-        ru_psram_scan_fill(s, buf, a, burst);
-        if (!wr(a, buf, burst)) {
+        ru_psram_scan_fill(&r->s, buf, a, burst);
+        if (!bench_ps_write(a, buf, burst)) {
             printf("transfer refused at %06lXh\n", (unsigned long)a);
             return false;
         }
     }
-    if (sync)
-        sync();
-    uint32_t t1 = ms_now();
     for (uint32_t a = 0; a < total; a += burst) {
-        if (!rd(a, buf, burst)) {
+        if (!bench_ps_read(a, buf, burst)) {
             printf("transfer refused at %06lXh\n", (unsigned long)a);
             return false;
         }
-        ru_psram_scan_check(s, a, buf, burst);
+        r->xfers++;
+        const uint32_t e0 = r->s.errors;
+        ru_psram_scan_check(&r->s, a, buf, burst);
+        if (r->s.errors == e0)
+            continue;
+        r->bad_xfers++;
+        ru_psram_scan_fill(&r->s, want, a, burst);
+        for (uint32_t i = 0; i < burst; i++) {
+            const uint8_t x = (uint8_t)(want[i] ^ buf[i]);
+            for (unsigned b = 0; b < 8u; b++)
+                if ((x >> b) & 1u) {
+                    if ((want[i] >> b) & 1u)
+                        r->f10++;
+                    else
+                        r->f01++;
+                }
+        }
+        if (shifted(want, buf, burst, true))
+            r->later++;
+        else if (shifted(want, buf, burst, false))
+            r->earlier++;
     }
-    *ms_w = t1 - t0;
-    *ms_r = ms_now() - t1;
     return true;
 }
 
-static void print_scan(const ru_psram_scan_t *s)
+static void scan1_print(const scan1_t *r)
 {
-    if (s->errors == 0u)
+    if (r->s.errors == 0u)
         return;
-    for (unsigned i = 0; i < s->kept; i++)
-        printf("  %06lXh want %02Xh got %02Xh (xor %02Xh)\n", (unsigned long)s->first[i].addr, s->first[i].want,
-               s->first[i].got, s->first[i].want ^ s->first[i].got);
-    printf("  wrong bits per data bit 7..0 (SIO = bit & 3; 7..4 first nibble):");
+    for (unsigned i = 0; i < r->s.kept; i++)
+        printf("  %06lXh want %02Xh got %02Xh (xor %02Xh)\n", (unsigned long)r->s.first[i].addr, r->s.first[i].want,
+               r->s.first[i].got, r->s.first[i].want ^ r->s.first[i].got);
+    printf("  wrong bits per bit position 7..0 (MSB first on MOSI when written, on MISO when read):");
     for (int b = 7; b >= 0; b--)
-        printf(" %lu", (unsigned long)s->bit_err[b]);
-    printf("\n  errors with address bit k set, k = 22..0:");
+        printf(" %lu", (unsigned long)r->s.bit_err[b]);
+    printf("\n  read 0 instead of 1: %lu, read 1 instead of 0: %lu; %lu of %lu read transactions wrong, of them "
+           "shifted by one bit: %lu later, %lu earlier\n",
+           (unsigned long)r->f10, (unsigned long)r->f01, (unsigned long)r->bad_xfers, (unsigned long)r->xfers,
+           (unsigned long)r->later, (unsigned long)r->earlier);
+    printf("  errors with address bit k set, k = 22..0:");
     for (int k = RU_PSRAM_SCAN_ADDR_BITS - 1; k >= 0; k--)
-        printf(" %lu", (unsigned long)s->addr_one[k]);
+        printf(" %lu", (unsigned long)r->s.addr_one[k]);
     printf("\n");
 }
 
-static void cmd_scan_result(const char *name, bool done, const ru_psram_scan_t *s, uint32_t ms_w, uint32_t ms_r)
+/* MB/s with two decimals of bytes in us */
+static void mbs_text(uint32_t bytes, uint32_t us, char *b, size_t n)
 {
-    char d[160];
+    if (us == 0u)
+        us = 1u;
+    const uint64_t c = (uint64_t)bytes * 100u / us; /* bytes/us = MB/s (10^6) */
+    snprintf(b, n, "%lu.%02lu MB/s", (unsigned long)(c / 100u), (unsigned long)(c % 100u));
+}
+
+/* 1 MB write and read throughput (no checks) */
+static bool speed1(uint32_t burst, uint32_t *us_w, uint32_t *us_r)
+{
+    static uint8_t buf[RU_PSRAM_MAX_XFER];
+    const uint32_t bytes = 1u << 20;
+    memset(buf, 0xA5, sizeof buf);
+    uint32_t t0 = time_us_32();
+    for (uint32_t a = 0; a < bytes; a += burst)
+        if (!bench_ps_write(a, buf, burst))
+            return false;
+    *us_w = time_us_32() - t0;
+    t0 = time_us_32();
+    for (uint32_t a = 0; a < bytes; a += burst)
+        if (!bench_ps_read(a, buf, burst))
+            return false;
+    *us_r = time_us_32() - t0;
+    return true;
+}
+
+/* PSRAM up and a burst that fits the CS budget; false = FAIL line printed */
+static bool ps_up(const char *cmd, uint32_t *burst)
+{
+    if (!bench_psram_up(cmd))
+        return false;
+    *burst = bench_psram_burst();
+    if (*burst == 0u) {
+        bench_fail("%s: SCK too slow for a burst within tCEM", cmd);
+        return false;
+    }
+    return true;
+}
+
+/* p test [MB]: pattern write/read of MB (default 8) at the bench timing, then 1 MB throughput; bit statistics */
+static void cmd_test(char **w, unsigned n)
+{
+    char *e;
+    uint32_t mb = 8u;
+    if (n > 0u) {
+        mb = (uint32_t)strtoul(w[0], &e, 10);
+        if (*e != '\0' || mb == 0u || mb > 8u) {
+            bench_fail("p test [MB 1..8]");
+            return;
+        }
+    }
+    uint32_t burst;
+    if (!ps_up("p test", &burst))
+        return;
+    printf("burst %lu bytes, read 0Bh, write 02h\n", (unsigned long)burst);
+    bench_tick_start();
+    bench_win_reset();
+    static scan1_t r;
+    uint32_t us_w = 0, us_r = 0;
+    const bool done = scan1_run(burst, mb << 20, &r) && speed1(burst, &us_w, &us_r);
+    const uint32_t win = bench_win_max_ns(), spb = bench_win_sck_per_byte_x100();
+    bench_tick_stop();
     if (!done) {
-        printf("FAIL: %s transfer refused\n", name);
+        bench_fail("p test: transfer refused");
         return;
     }
-    print_scan(s);
-    ru_psram_scan_describe(s, d, sizeof d);
-    printf("%s: %s %s (seed %lu, write %lu ms, read %lu ms)\n", s->errors == 0u ? "ok" : "FAIL", name, d,
-           (unsigned long)s->seed, (unsigned long)ms_w, (unsigned long)ms_r);
+    char nm[64], d[160], sw[24], sr[24], sv[24];
+    bench_bus_text(&cfg, nm, sizeof nm);
+    scan1_print(&r);
+    ru_psram_scan_describe(&r.s, d, sizeof d);
+    mbs_text(1u << 20, us_w, sw, sizeof sw);
+    mbs_text(1u << 20, us_r, sr, sizeof sr);
+    us_text(win, sv, sizeof sv);
+    const bool win_ok = win <= RU_PSRAM_TCEM_BUDGET_NS;
+    printf("%s: p test %s %lu MB: %s (seed %lu), write %s, read %s, burst %lu, CS window max %s (%lu.%02lu SCK per "
+           "byte incl. overhead)%s\n",
+           r.s.errors == 0u && win_ok ? "ok" : "FAIL", nm, (unsigned long)mb, d, (unsigned long)r.s.seed, sw, sr,
+           (unsigned long)burst, sv, (unsigned long)(spb / 100u), (unsigned long)(spb % 100u),
+           win_ok ? "" : " OVER BUDGET (7 us)");
 }
 
-/* ---- commands ---- */
-
-static void cmd_id(const char *arg)
+/* p soak MIN: 8 MB passes with a new seed each at the bench timing for MIN minutes */
+static void cmd_soak(char **w, unsigned n)
 {
-    uint32_t mhz = (uint32_t)strtoul(arg, NULL, 10), hz;
-    uint8_t id[8];
-    bool ok = ru_pp_read_id(mhz * 1000000u, id, &hz);
-    memcpy(last_id, id, sizeof last_id);
-    have_id = true;
-    printf("read ID %s at %lu Hz\n", mhz ? "SPI0" : "bit-banged", (unsigned long)hz);
-    bench_print_id(id);
-    printf("%s: p id MF %02Xh KGD %02Xh\n", ok ? "ok" : "FAIL", id[0], id[1]);
-}
-
-static void cmd_spi(const char *arg)
-{
-    uint32_t mhz = (uint32_t)strtoul(arg, NULL, 10);
-    if (mhz == 0u)
-        mhz = 10u;
-    uint8_t id[8];
-    uint32_t hz;
-    bool id_ok = ru_pp_read_id(0u, id, &hz);
-    bench_print_id(id);
-    if (!id_ok) {
-        printf("FAIL: p spi bad ID\n");
+    char *e;
+    const uint32_t min = n > 0u ? (uint32_t)strtoul(w[0], &e, 10) : 0u;
+    if (n != 1u || *e != '\0' || min == 0u) {
+        bench_fail("p soak MIN");
         return;
     }
-    hz = ru_pp_spi_begin(mhz * 1000000u);
-    uint32_t burst = ru_pp_spi_burst();
-    printf("SPI mode at %lu Hz, %lu bytes per transaction, read %s\n", (unsigned long)hz, (unsigned long)burst,
-           hz <= 33000000u ? "03h" : "0Bh");
-    if (burst == 0u) {
-        ru_pp_spi_end();
-        printf("FAIL: p spi SCK too slow for tCEM\n");
+    uint32_t burst;
+    if (!ps_up("p soak", &burst))
+        return;
+    bench_tick_start();
+    bench_win_reset();
+    const uint32_t t0 = ms_now(), until = t0 + min * 60000u;
+    uint32_t passes = 0, errors = 0, bad = 0;
+    bool done = true;
+    static scan1_t r;
+    while ((int32_t)(ms_now() - until) < 0) {
+        if (!scan1_run(burst, RU_PSRAM_SIZE, &r)) {
+            done = false;
+            break;
+        }
+        passes++;
+        errors += r.s.errors;
+        bad += r.s.errors != 0u;
+        scan1_print(&r);
+        printf("soak pass %lu: %lu errors (seed %lu), total %lu, %lu s\n", (unsigned long)passes,
+               (unsigned long)r.s.errors, (unsigned long)r.s.seed, (unsigned long)errors,
+               (unsigned long)((ms_now() - t0) / 1000u));
+    }
+    const uint32_t win = bench_win_max_ns();
+    bench_tick_stop();
+    if (!done) {
+        bench_fail("p soak: transfer refused");
         return;
     }
-    ru_psram_scan_t s;
-    uint32_t mw = 0, mr = 0;
-    bool done = scan_chip(ru_pp_spi_read, ru_pp_spi_write, NULL, burst, &s, &mw, &mr, RU_PSRAM_SIZE);
-    ru_pp_spi_end();
-    char name[32];
-    snprintf(name, sizeof name, "p spi %lu Hz", (unsigned long)hz);
-    cmd_scan_result(name, done, &s, mw, mr);
+    char nm[64], sv[24];
+    bench_bus_text(&cfg, nm, sizeof nm);
+    us_text(win, sv, sizeof sv);
+    const bool win_ok = win <= RU_PSRAM_TCEM_BUDGET_NS;
+    printf("%s: p soak %s: %lu passes x 8 MB, %lu errors (%lu passes with errors), %lu min, CS window max %s%s\n",
+           errors == 0u && passes > 0u && win_ok ? "ok" : "FAIL", nm, (unsigned long)passes, (unsigned long)errors,
+           (unsigned long)bad, (unsigned long)min, sv, win_ok ? "" : " OVER BUDGET (7 us)");
 }
 
-static void cmd_qpi(void)
-{
-    if (!qpi_up())
-        return;
-    print_cfg();
-    ru_psram_scan_t s;
-    uint32_t mw = 0, mr = 0;
-    (void)ru_pp_qpi_rx_stalled();
-    bool done = scan_chip(ru_pp_qpi_read, ru_pp_qpi_write, ru_pp_qpi_sync, ru_psram_pow2_burst(cfg_burst(&cfg)), &s, &mw, &mr, RU_PSRAM_SIZE);
-    printf("RX FIFO stalls: %s\n", ru_pp_qpi_rx_stalled() ? "yes" : "no");
-    cmd_scan_result("p qpi", done, &s, mw, mr);
-}
+/* ---- the firmware's start-up memory test ---- */
 
 static bool st_read(void *ctx, uint32_t addr, uint8_t *dst, uint32_t n)
 {
     (void)ctx;
-    return ru_pp_qpi_read(addr, dst, n);
+    return ru_pp_read(addr, dst, n);
 }
 
 static bool st_write(void *ctx, uint32_t addr, const uint8_t *src, uint32_t n)
 {
     (void)ctx;
-    return ru_pp_qpi_write(addr, src, n);
+    return ru_pp_write(addr, src, n);
 }
 
 static void cmd_selftest(void)
 {
-    if (!qpi_up())
+    uint32_t burst;
+    if (!ps_up("p selftest", &burst))
         return;
-    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, ru_psram_pow2_burst(cfg_burst(&cfg))};
+    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, burst};
     ru_psram_test_result_t r;
     char d[160];
-    uint32_t t0 = time_us_32();
-    bool ok = ru_psram_test_run(&io, &r);
-    uint32_t us = time_us_32() - t0;
+    const uint32_t t0 = time_us_32();
+    const bool ok = ru_psram_test_run(&io, &r);
+    const uint32_t us = time_us_32() - t0;
     ru_psram_test_describe(&r, d, sizeof d);
-    /* tCEM guard at the driver's full burst (after the test: it overwrites PSRAM contents) */
-    bool cs_ok = bench_tcem_guard(cfg_burst(&cfg));
+    /* tCEM guard at the burst (after the test: it overwrites PSRAM contents) */
+    const bool cs_ok = bench_tcem_guard(burst);
     printf("%s: p selftest %s, CS low %s (%lu bytes, %lu.%03lu ms)\n", ok && cs_ok ? "ok" : "FAIL", d,
            cs_ok ? "within budget" : "OVER BUDGET", (unsigned long)r.bytes, (unsigned long)(us / 1000u),
            (unsigned long)(us % 1000u));
 }
 
-/* Start-up check: QPI on, the short memory test (patterns + address walk, overwrites the PSRAM),
- * QPI off again (the bench starts with the PSRAM path off). false = no QPI start or a wrong byte -> red blink code 1. */
+/* Start-up check: ID, bus at the plan's timing, the firmware's start-up memory test (overwrites the PSRAM). false = no
+ * good ID or a wrong byte -> red blink code 1. */
 bool bench_psram_start_check(void)
 {
-    uint32_t t0 = time_us_32();
-    bool ok = ru_pp_qpi_begin(&cfg, &qinfo);
-    memcpy(last_id, qinfo.id, sizeof last_id);
+    const uint32_t t0 = time_us_32();
+    ru_pp_info_t info;
+    const bool up = ru_pp_begin(&cfg, &info);
+    memcpy(last_id, info.id, sizeof last_id);
     have_id = true;
-    if (!ok) {
-        printf("psram FAILED: no QPI start (ID %02X %02X)\n", qinfo.id[0], qinfo.id[1]);
+    if (!up) {
+        if (!ru_psram_id_ok(info.id[0], info.id[1]))
+            printf("psram FAILED: no answer (ID %02X %02X) - power the board off and on once\n", info.id[0],
+                   info.id[1]);
+        else
+            printf("psram FAILED: bus timing not usable (burst %lu)\n", (unsigned long)info.burst);
         return false;
     }
-    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, ru_psram_pow2_burst(cfg_burst(&cfg))};
+    ru_psram_test_io_t io = {st_read, st_write, NULL, RU_PSRAM_SIZE, info.burst};
     ru_psram_test_result_t r;
-    char d[160];
-    ok = ru_psram_test_run(&io, &r);
-    ru_pp_qpi_end();
+    char d[160], f[24];
+    const bool ok = ru_psram_test_run(&io, &r);
     ru_psram_test_describe(&r, d, sizeof d);
-    printf("psram self test %s (%lu ms)\n", d, (unsigned long)((time_us_32() - t0) / 1000u));
+    mhz_text(info.sck_hz, f, sizeof f);
+    printf("psram SPI %s (N %u, d %u), burst %lu, self test %s (%lu ms)\n", f, cfg.period, cfg.sample,
+           (unsigned long)info.burst, d, (unsigned long)((time_us_32() - t0) / 1000u));
     return ok;
+}
+
+/* ---- p id, p info, p pads ---- */
+
+static void cmd_id(void)
+{
+    uint8_t id[8];
+    const bool ok = ru_pp_read_id(id);
+    memcpy(last_id, id, sizeof last_id);
+    have_id = true;
+    printf("reset + read ID, bit-banged (~1 MHz)\n");
+    bench_print_id(id);
+    printf("%s: p id MF %02Xh KGD %02Xh\n", ok ? "ok" : "FAIL", id[0], id[1]);
 }
 
 static void cmd_info(void)
 {
-    print_clock_line("");
-    printf("QSPI level: PSRAM %s, NOR %s (p safe|normal, n safe|normal)\n", level_name(ps_level), level_name(nor_level));
-    print_cfg();
+    print_clock_line();
+    print_bus();
     print_pads();
-    printf("bus: owner %s, hand-overs %lu, contract violations %lu\n", ru_bus_owner == RU_BUS_PSRAM ? "PSRAM"
-           : ru_bus_owner == RU_BUS_NOR ? "NOR" : "GPIO", (unsigned long)ru_bus_handovers,
-           (unsigned long)ru_bus_violations);
-    printf("PSRAM path: %s\n", ru_pp_qpi_active() ? "QPI" : ru_pp_spi_active() ? "SPI" : "off (pins GPIO)");
+    printf("GP5/GP6 driven high (reserved); bus: %lu transactions, %lu RX FIFO stalls, contract violations %lu\n",
+           (unsigned long)ru_bus_xfers, (unsigned long)ru_bus_rx_stalls, (unsigned long)ru_bus_violations);
     if (have_id)
         bench_print_id(last_id);
     printf("ok: p info\n");
 }
 
-static void cmd_pads(const char *arg)
+static void cmd_pads(char **w, unsigned n)
 {
-    ru_pp_pads_t p;
-    while (*arg == ' ')
-        arg++;
-    if (strcmp(arg, "default") == 0) {
-        ru_pp_pads_default(&p);
-        ru_pp_pads_set(&p);
-    } else if (*arg != '\0') {
+    ru_bus_pads_t p;
+    if (n == 1u && strcmp(w[0], "default") == 0) {
+        ru_bus_pads_default(&p);
+        ru_bus_pads_set(&p);
+    } else if (n == 5u) {
         unsigned v[5];
-        const char *q = arg;
         for (unsigned i = 0; i < 5u; i++) {
             char *e;
-            v[i] = (unsigned)strtoul(q, &e, 10);
-            if (e == q) {
-                printf("FAIL: p pads <sck mA> <sck fast 0/1> <sio mA> <sio fast 0/1> <schmitt 0/1> | default\n");
-                return;
+            v[i] = (unsigned)strtoul(w[i], &e, 10);
+            if (*e != '\0') {
+                n = 0u;
+                break;
             }
-            q = e;
+        }
+        if (n == 0u) {
+            printf("FAIL: p pads <sck mA> <sck fast 0/1> <data mA> <data fast 0/1> <schmitt 0/1> | default\n");
+            return;
         }
         p.sck_ma = (uint8_t)v[0];
         p.sck_fast = v[1] != 0u;
-        p.sio_ma = (uint8_t)v[2];
-        p.sio_fast = v[3] != 0u;
+        p.data_ma = (uint8_t)v[2];
+        p.data_fast = v[3] != 0u;
         p.schmitt = v[4] != 0u;
-        ru_pp_pads_set(&p);
+        ru_bus_pads_set(&p);
+    } else if (n != 0u) {
+        printf("FAIL: p pads <sck mA> <sck fast 0/1> <data mA> <data fast 0/1> <schmitt 0/1> | default\n");
+        return;
     }
     print_pads();
     printf("ok: p pads\n");
 }
 
-/* p use N d on|bypass | p use default: QPI read period N (= write period), sample slot d, synchronisers; reloaded
- * at once if QPI is active */
-static void cmd_use(const char *arg)
+/* p margin [KB] [N...] */
+static void cmd_margin(char **w, unsigned n)
 {
-    ru_pp_qpi_cfg_t c = cfg;
-    while (*arg == ' ')
-        arg++;
-    if (strcmp(arg, "default") == 0) {
-        c = plan_cfg();
-    } else {
-        char *e;
-        unsigned n = (unsigned)strtoul(arg, &e, 10);
-        unsigned d = (unsigned)strtoul(e, &e, 10);
-        while (*e == ' ')
-            e++;
-        bool on = strncmp(e, "on", 2) == 0, by = strncmp(e, "bypass", 6) == 0;
-        if (n == 0u || (!on && !by)) {
-            printf("FAIL: p use N d on|bypass | p use default\n");
+    static const unsigned def[] = {8u, 7u, 6u, 5u, 4u};
+    unsigned ns[16], nn = 0, i = 0;
+    uint32_t kb = 64u;
+    char *e;
+    if (i < n) {
+        const unsigned long v = strtoul(w[i], &e, 10);
+        if (*e == '\0') {
+            kb = v == 0u ? 64u : v > 8192u ? 8192u : (uint32_t)v;
+            i++;
+        }
+    }
+    for (; i < n && nn < 16u; i++) {
+        const unsigned long v = strtoul(w[i], &e, 10);
+        if (*e != '\0' || v < RU_SPI_PROG_PERIOD_MIN || v > RU_SPI_PROG_PERIOD_MAX) {
+            bench_fail("p margin [KB] [N...]: N %s not in %u..%u", w[i], RU_SPI_PROG_PERIOD_MIN, RU_SPI_PROG_PERIOD_MAX);
             return;
         }
-        c.rd_period = n;
-        c.wr_period = n;
-        c.sample = d;
-        c.sync_bypass = by;
+        ns[nn++] = (unsigned)v;
     }
-    ru_psram_prog_params_t pp = {c.wr_period, c.rd_period, c.sample, c.cs_in_program, c.cs_high};
-    ru_psram_prog_t t;
-    if (!ru_psram_prog_build(&pp, &t) || cfg_burst(&c) < 32u) {
-        printf("FAIL: p use: not buildable (N 4..%u, d < 2N) or burst < 32\n", ru_psram_prog_period_max(c.cs_in_program));
+    if (nn == 0u)
+        for (unsigned k = 0; k < sizeof def / sizeof def[0]; k++)
+            ns[nn++] = def[k];
+    const uint32_t t0 = ms_now();
+    if (!bench_psram_up("p margin"))
         return;
-    }
-    if (ru_pp_qpi_active() && !ru_pp_qpi_reload(&c, &qinfo)) {
-        printf("FAIL: p use: reload failed\n");
-        return;
-    }
-    cfg = c;
-    print_cfg();
-    printf("ok: p use\n");
-}
-
-/* p safe | p normal: the PSRAM timing of the clock plan's safe / normal level (U2); reloaded at once if QPI is active.
- * Replaces a `p use` timing. */
-static void cmd_level(ru_qspi_level_t level)
-{
-    const ru_qspi_level_t old = ps_level;
-    ps_level = level;
-    if (!make_plans()) {
-        ps_level = old;
-        printf("FAIL: p %s: no operating point\n", level_name(level));
-        return;
-    }
-    ru_pp_qpi_cfg_t c = plan_cfg();
-    if (ru_pp_qpi_active() && !ru_pp_qpi_reload(&c, &qinfo)) {
-        printf("FAIL: p %s: reload failed\n", level_name(level));
-        return;
-    }
-    cfg = c;
-    print_cfg();
-    printf("ok: p %s (PSRAM N %u d %u %s)\n", level_name(level), cfg.rd_period, cfg.sample,
-           cfg.sync_bypass ? "bypass" : "on");
-}
-
-/* numbers after the command: [KB] [N...] */
-static unsigned parse_nums(const char *arg, unsigned *v, unsigned max)
-{
-    unsigned n = 0;
-    while (n < max) {
-        char *e;
-        unsigned long x = strtoul(arg, &e, 10);
-        if (e == arg)
-            break;
-        v[n++] = (unsigned)x;
-        arg = e;
-    }
-    return n;
-}
-
-/* the N list from v[first..] (only 4 .. the layout's maximum), default 12 10 9 8 7 6 5 4 */
-static unsigned margin_ns(const unsigned *v, unsigned nv, unsigned first, unsigned *ns)
-{
-    static const unsigned def[] = {12u, 10u, 9u, 8u, 7u, 6u, 5u, 4u};
-    unsigned pmax = ru_psram_prog_period_max(cs_in_program), k = 0;
-    if (nv > first) {
-        for (unsigned i = first; i < nv && k < 16u; i++)
-            if (v[i] >= RU_PSRAM_PROG_PERIOD_MIN && v[i] <= pmax)
-                ns[k++] = v[i];
-        return k;
-    }
-    for (unsigned i = 0; i < sizeof def / sizeof def[0]; i++)
-        ns[k++] = def[i];
-    return k;
-}
-
-/* p margin [KB] [REPS] [N...] | p margin write [KB] [N...]: base = the plan's timing; cfg is loaded again afterwards */
-static void cmd_margin(const char *arg)
-{
-    while (*arg == ' ')
-        arg++;
-    bool wr = strncmp(arg, "write", 5) == 0;
-    unsigned v[17], ns[16];
-    unsigned nv = parse_nums(wr ? arg + 5 : arg, v, 17u);
-    uint32_t kb = nv > 0u && v[0] > 0u ? v[0] : 64u;
-    unsigned reps = !wr && nv > 1u && v[1] > 0u ? v[1] : 1u;
-    if (kb > 8192u)
-        kb = 8192u;
-    unsigned nn = margin_ns(v, nv, wr ? 1u : 2u, ns);
-    if (!qpi_up())
-        return;
-    ru_pp_qpi_cfg_t base = plan_cfg();
-    uint32_t t0 = ms_now();
-    bool ok = wr ? bench_margin_write(&base, kb, ns, nn) : bench_margin_read(&base, kb, reps, ns, nn);
-    (void)ru_pp_qpi_reload(&cfg, &qinfo);
-    printf("%s: p margin%s %lu KB (%lu ms)\n", ok ? "ok" : "FAIL", wr ? " write" : "", (unsigned long)kb,
-           (unsigned long)(ms_now() - t0));
-}
-
-static void cmd_speed(void)
-{
-    if (!qpi_up())
-        return;
-    print_cfg();
-    bool ok = bench_speed(&cfg);
-    printf("%s: p speed%s\n", ok ? "ok" : "FAIL", ok ? "" : " (a transaction longer than tCEM)");
-}
-
-/* p soak MIN: 8 MB pattern write/read passes with a new seed each, at the current timing, until MIN minutes are up */
-static void cmd_soak(const char *arg)
-{
-    uint32_t min = (uint32_t)strtoul(arg, NULL, 10);
-    if (min == 0u)
-        min = 1u;
-    if (!qpi_up())
-        return;
-    print_cfg();
-    const uint32_t t0 = ms_now(), until = t0 + min * 60000u;
-    uint32_t passes = 0, errors = 0, bad = 0;
-    while ((int32_t)(ms_now() - until) < 0) {
-        ru_psram_scan_t s;
-        uint32_t mw, mr;
-        if (!scan_chip(ru_pp_qpi_read, ru_pp_qpi_write, ru_pp_qpi_sync, ru_psram_pow2_burst(cfg_burst(&cfg)), &s, &mw,
-                       &mr, RU_PSRAM_SIZE)) {
-            printf("FAIL: p soak transfer refused\n");
-            return;
-        }
-        passes++;
-        errors += s.errors;
-        bad += s.errors != 0u;
-        if (s.errors != 0u)
-            print_scan(&s);
-        printf("soak pass %lu: %lu errors (seed %lu), total %lu, %lu s\n", (unsigned long)passes,
-               (unsigned long)s.errors, (unsigned long)s.seed, (unsigned long)errors,
-               (unsigned long)((ms_now() - t0) / 1000u));
-    }
-    printf("%s: soak done: %lu passes x 8 MB, %lu errors (%lu passes with errors), %lu min\n", errors == 0u ? "ok" : "FAIL",
-           (unsigned long)passes, (unsigned long)errors, (unsigned long)bad, (unsigned long)min);
-}
-
-/* p mtest [KB] [ro]: KB written and read with the current timing (cfg), or (ro) written with the plan's timing and
- * read with cfg */
-static void cmd_mtest(const char *arg)
-{
-    unsigned v[1];
-    bool ro = strstr(arg, "ro") != NULL;
-    uint32_t kb = parse_nums(arg, v, 1u) == 1u && v[0] > 0u ? v[0] : 1024u;
-    if (kb > 8192u)
-        kb = 8192u;
-    if (!qpi_up())
-        return;
-    ru_pp_qpi_cfg_t base = plan_cfg();
-    ru_psram_scan_t s;
-    bool st = false;
-    char d[160];
-    print_cfg();
-    bool done = bench_mtest(&cfg, &base, kb, ro, &s, &st);
-    if (!done) {
-        (void)ru_pp_qpi_reload(&cfg, &qinfo);
-        printf("FAIL: p mtest transfer refused / not loadable\n");
-        return;
-    }
-    print_scan(&s);
-    ru_psram_scan_describe(&s, d, sizeof d);
-    printf("%s: p mtest %s N %u d %u %s: %s%s\n", s.errors == 0u ? "ok" : "FAIL", ro ? "read-only (written at plan)" : "write+read",
-           cfg.rd_period, cfg.sample, cfg.sync_bypass ? "bypass" : "on", d, st ? " (RX FIFO stalls)" : "");
-}
-
-static void cmd_layout(const char *arg)
-{
-    while (*arg == ' ')
-        arg++;
-    if (strcmp(arg, "cs") == 0 || strcmp(arg, "soft") == 0) {
-        bool want = arg[0] == 'c';
-        if (want != cs_in_program && ru_pp_qpi_active())
-            ru_pp_qpi_end(); /* the next QPI command loads the other layout */
-        cs_in_program = want;
-        cfg.cs_in_program = want;
-    } else if (*arg != '\0') {
-        printf("FAIL: p layout cs|soft\n");
-        return;
-    }
-    printf("ok: p layout %s\n", cs_in_program ? "cs" : "soft");
+    const bool ok = bench_margin_psram(kb, ns, nn);
+    char sv[24];
+    us_text(bench_win_max_ns(), sv, sizeof sv);
+    printf("%s: p margin %lu KB (%lu ms), CS window max %s\n", ok ? "ok" : "FAIL", (unsigned long)kb,
+           (unsigned long)(ms_now() - t0), sv);
 }
 
 static void help_p(void)
 {
-    printf("  p id [MHz]      reset + read ID in SPI mode (no MHz: bit-banged ~1 MHz, else SPI0)\n"
-           "  p spi [MHz]     8 MB pattern write/read in SPI mode through SPI0 (default 10 MHz)\n"
-           "  p qpi           QPI on (plan timing), 8 MB pattern write/read\n"
-           "  p selftest      short memory test (patterns + address walk) over QPI + tCEM guard\n"
-           "  p test [MB]     QPI pattern write/read over MB (1..8, default 8)\n"
-           "  p info          clock, QPI timing, pads, path, last ID\n"
-           "  p pads [S Sf I If H | default]  pads: SCK mA, SCK fast 0/1, SIO mA, SIO fast 0/1, Schmitt 0/1\n"
-           "  p use N d on|bypass | default  QPI read = write period N, sample slot d, synchronisers\n"
-           "  p margin [KB] [REPS] [N...]  read sweep: every slot d, synchronisers on/bypass\n"
-           "  p margin write [KB] [N...]  write at period N, read back at the plan timing\n"
-           "  p speed         1 MB write/read MB/s at the current timing, longest transaction vs tCEM\n"
+    printf("  p id            bit-banged reset + read ID (~1 MHz)\n"
+           "  p test [MB]     pattern write/read of MB (1..8, default 8) + 1 MB MB/s, CS window, bit statistics\n"
+           "  p selftest      the firmware's start-up memory test + tCEM guard\n"
+           "  p speed         1 MB write/read MB/s, longest transaction vs tCEM\n"
            "  p soak MIN      8 MB passes with a new seed each for MIN minutes\n"
-           "  p mtest [KB] [ro]  KB write+read at the p use timing; ro = written at the plan timing\n"
-           "  p pincheck | p pins | p qpidiag | p qpitest | p raw ...  diagnosis (no chip needed for pincheck/pins)\n"
-           "  p layout cs|soft  QPI CS in the PIO program or by software\n"
-           "  p safe | p normal  PSRAM timing of the clock plan's safe / normal QSPI level (U2)\n");
+           "  p margin [KB] [N...]  read sweep: every sample slot d, synchronisers on/bypass, window per N\n"
+           "  p use N d [on|bypass] | default  bus timing for PSRAM and NOR (default = clock plan)\n"
+           "  p info          clock, bus timing, pads, last ID\n"
+           "  p pads [S Sf D Df H | default]  pads: SCK mA, SCK fast 0/1, MOSI/MISO mA, fast 0/1, Schmitt 0/1\n"
+           "  p pincheck | p pins | p raw spi <hex> [n] [pd] | p raw cs <us>  diagnosis (pincheck/pins need no chip)\n");
 }
 
-static void cmd_ptest(const char *arg)
-{
-    unsigned v[1];
-    uint32_t mb = parse_nums(arg, v, 1u) == 1u && v[0] > 0u ? v[0] : 8u;
-    if (mb > 8u)
-        mb = 8u;
-    if (!qpi_up())
-        return;
-    print_cfg();
-    ru_psram_scan_t s;
-    uint32_t mw = 0, mr = 0;
-    (void)ru_pp_qpi_rx_stalled();
-    bool done = scan_chip(ru_pp_qpi_read, ru_pp_qpi_write, ru_pp_qpi_sync, ru_psram_pow2_burst(cfg_burst(&cfg)), &s,
-                          &mw, &mr, mb << 20);
-    char name[24];
-    snprintf(name, sizeof name, "p test %lu MB", (unsigned long)mb);
-    cmd_scan_result(name, done, &s, mw, mr);
-}
-
-static bool word_is(const char *line, const char *cmd)
-{
-    size_t n = strlen(cmd);
-    return strncmp(line, cmd, n) == 0 && (line[n] == ' ' || line[n] == '\0');
-}
-
-/* the group entry: argv[0] = "p"; the arguments are joined again to one line (the commands parse their own text) */
+/* the group entry: argv[0] = "p" */
 static void cmd_p(int argc, char **argv)
 {
     char line[120];
-    size_t n = 0;
+    size_t len = 0;
     for (int i = 0; i < argc; i++) {
-        size_t l = strlen(argv[i]);
-        if (n + l + 2u > sizeof line) {
+        const size_t l = strlen(argv[i]);
+        if (len + l + 2u > sizeof line) {
             bench_fail("p: line too long");
             return;
         }
         if (i > 0)
-            line[n++] = ' ';
-        memcpy(line + n, argv[i], l);
-        n += l;
+            line[len++] = ' ';
+        memcpy(line + len, argv[i], l);
+        len += l;
     }
-    line[n] = '\0';
+    line[len] = '\0';
     if (argc < 2) {
         help_p();
         bench_ok("p help");
-    } else if (word_is(line, "p id"))
-        cmd_id(line + 4);
-    else if (word_is(line, "p spi"))
-        cmd_spi(line + 5);
-    else if (word_is(line, "p qpi"))
-        cmd_qpi();
-    else if (word_is(line, "p test"))
-        cmd_ptest(line + 6);
-    else if (word_is(line, "p selftest"))
+        return;
+    }
+    if (bench_diag_line(line))
+        return;
+    const char *c = argv[1];
+    char **w = argv + 2;
+    const unsigned n = (unsigned)(argc - 2);
+    if (strcmp(c, "id") == 0 && n == 0u)
+        cmd_id();
+    else if (strcmp(c, "test") == 0)
+        cmd_test(w, n);
+    else if (strcmp(c, "selftest") == 0 && n == 0u)
         cmd_selftest();
-    else if (word_is(line, "p use"))
-        cmd_use(line + 5);
-    else if (word_is(line, "p margin"))
-        cmd_margin(line + 8);
-    else if (word_is(line, "p speed"))
-        cmd_speed();
-    else if (word_is(line, "p soak"))
-        cmd_soak(line + 6);
-    else if (word_is(line, "p mtest"))
-        cmd_mtest(line + 7);
-    else if (word_is(line, "p info"))
+    else if (strcmp(c, "speed") == 0 && n == 0u) {
+        if (bench_psram_up("p speed")) {
+            const bool ok = bench_speed();
+            printf("%s: p speed%s\n", ok ? "ok" : "FAIL", ok ? "" : " (a transaction longer than tCEM)");
+        }
+    } else if (strcmp(c, "soak") == 0)
+        cmd_soak(w, n);
+    else if (strcmp(c, "margin") == 0)
+        cmd_margin(w, n);
+    else if (strcmp(c, "use") == 0)
+        bench_cmd_use("p use", w, n);
+    else if (strcmp(c, "info") == 0 && n == 0u)
         cmd_info();
-    else if (word_is(line, "p pads"))
-        cmd_pads(line + 6);
-    else if (word_is(line, "p layout"))
-        cmd_layout(line + 8);
-    else if (word_is(line, "p safe"))
-        cmd_level(RU_QSPI_SAFE);
-    else if (word_is(line, "p normal"))
-        cmd_level(RU_QSPI_NORMAL);
-    else if (bench_diag_line(line))
-        ;
+    else if (strcmp(c, "pads") == 0)
+        cmd_pads(w, n);
     else
         bench_fail("unknown p command (p = help)");
 }
 
-/* board_clock hook (bus parked, QPI path off): plan, QPI cfg and NOR timing of the new clock */
+/* board_clock hook (bus stopped): the plan of the new clock, its timing loaded (a `p use` timing is replaced) */
 static void clock_changed(void)
 {
-    (void)make_plans(); /* the levels stay */
-    cfg_from_plan();
-    if (!bench_nor_apply_plan())
-        printf("warning: NOR timing of the clock plan not buildable, old timing kept\n");
+    ru_bus_cfg_t c;
+    if (make_plan() && bench_bus_plan(&c) && bench_bus_use(&c))
+        return;
+    printf("warning: no bus timing for the new clock\n");
 }
 
 void bench_psram_init(void)
 {
-    ru_pp_pins_gpio(); /* CS1/CS2 high, recovery sequence (QPI F5h/66h/99h, SPI 66h/99h): chip in SPI mode */
-    (void)make_plans();
-    cfg_from_plan();
+    ru_bus_pins(); /* GP5/GP6 high, both chip selects high - before anything else touches the bus */
+    if (make_plan())
+        (void)bench_bus_plan(&cfg);
+    if (cfg.period != 0u)
+        (void)ru_bus_begin(&cfg);
     board_clock_add_hook(clock_changed);
     static const bench_cmd_t cmds[] = {
         {"p", cmd_p, "PSRAM commands (p = list)"},

@@ -4,7 +4,7 @@ Contents:
 
 - [The terminal stays empty](#the-terminal-stays-empty)
 - [The status LED blinks red](#the-status-led-blinks-red)
-- [The status LED blinks orange](#the-status-led-blinks-orange)
+- [After an update from 1.0](#after-an-update-from-10)
 - [Drive C: is missing or "not supported"](#drive-c-is-missing-or-not-supported)
 - [The clock shows "DS3231 invalid"](#the-clock-shows-ds3231-invalid)
 - [DOS reports errors on C: or B:](#dos-reports-errors-on-c-or-b)
@@ -33,17 +33,23 @@ Contents:
 
 | Blinks | Meaning | What to do |
 |---|---|---|
-| 1 | The PSRAM does not work, even at the safe speed. | Check the wiring of step 1 in [hardware.md](hardware.md#step-1-the-minimal-set-up): every wire, the pull-ups, 3V3 and GND, the 100 nF capacitor. Use short wires. |
+| 1 | The PSRAM does not work. | Right after loading this firmware over an older one (the terminal then stays empty): unplug the board once (see [below](#after-an-update-from-10)). Otherwise check the wiring of step 1 in [hardware.md](hardware.md#step-1-the-minimal-set-up): every wire, the pull-up on CS, pins 3 and 7 of the chip at 3V3, 3V3 and GND, the 100 nF capacitor. Use short wires. |
 | 4 | Another start-up error. | Load the firmware again. If it stays, [report it](#reporting-a-problem). |
 
 The NOR flash is optional: without it the emulated PC runs with drives A: and B: (no red code).
 
-## The status LED blinks orange
+## After an update from 1.0
 
-3 blinks, a pause, again: the PSRAM (or the NOR flash) failed its check at full speed, and both run at the safe
-speed. The emulated PC works normally.
-The box "System Configuration" shows `QSPI Speed : Safe (auto)`. Shorter wires may help; see
-[hardware.md](hardware.md#short-wires-and-the-safe-speed).
+Load a new firmware the usual way - hold BOOT and plug in the Zero (see
+[Loading the firmware](using.md#loading-the-firmware)): that is a power cycle, and everything starts normally.
+
+If you loaded it without unplugging the Zero (for example with `picotool`, or with BOOT + RESET, while the board was running), a memory chip
+can stay in the mode of the old firmware until its power goes off. Then the LED blinks red once and the terminal
+stays empty (the red LED is the only sign), or drive C: is missing (the box shows `none (no NOR)` and NOR Flash
+`not found`). **Unplug every USB cable that powers the board once**, so that the chips really lose power, and plug it
+in again. In the set-up of [hardware.md](hardware.md) that is only the Zero's USB-C cable; on a board where the
+USB-serial adapter also supplies power (like the author's board), unplug that cable too. That fixes it for good; no data
+on C: or B: is touched.
 
 ## Drive C: is missing or "not supported"
 
@@ -51,12 +57,10 @@ The box row **Hard Disk C:** tells why:
 
 | Box shows | Meaning |
 |---|---|
-| `none (no NOR)` and NOR Flash `not found` | No NOR flash answers. Check the wiring of option B in hardware.md, especially CS2 on GP7. |
+| `none (no NOR)` and NOR Flash `not found` | No NOR flash answers. Right after a firmware update without unplugging: unplug the Zero once ([why](#after-an-update-from-10)). Otherwise check the wiring of option B in hardware.md, especially CS2 on GP7. |
 | `not supported`, note `NOR: not supported (xx xx xx)` | The chip is not a supported type. Supported: chips up to 16 MB, such as W25Q32, W25Q64, W25Q128. |
-| `not supported`, note `NOR: read check failed (C: off)` | The chip answers, but reading it is not reliable. Check the wiring; use shorter wires. |
-| `not supported`, note `NOR: init failed (C: off)` | The chip answers, but could not be set up. Check the wiring and the pull-ups (SIO2, SIO3, CS2). |
-| note `NOR: QE bit set (one-time)` | Normal on the first start with a new chip. |
-| note `NOR: QE bit missing (not written)` | The chip's quad mode is off and the firmware does not switch it on for this maker; C: runs slower. |
+| `not supported`, note `NOR: read check failed (C: off)` | The chip answers, but reading it is not reliable. Check the wiring (pins 3 and 7 of the chip must be at 3V3); use shorter wires. |
+| `not supported`, note `NOR: init failed (C: off)` | The chip answers, but could not be set up. Check the wiring, the pull-up on CS2 and pins 3 and 7 of the chip (3V3). |
 | `15.75 MB (empty)` | The chip is empty: [set up C:](using.md#setting-up-drive-c). |
 | `Off` | The BIOS setup has Hard Disk C: = Off. |
 | `incompatible format`, `erase interrupted`, `incomplete upload` | Erase C: in the BIOS setup ([how](using.md#erasing-drive-c)). |
@@ -101,9 +105,10 @@ tests the PSRAM, the NOR flash and the LED without DOS.
    speed does not matter).
 3. Type a command and press Enter. Every answer ends with a line `ok: ...` or `FAIL: ...`.
 
-The commands below only read and are safe with your drive C: on the NOR flash. Commands with the word `yes` (for example
-`n wtest yes ...`) write to the NOR flash and **destroy data on drive C:** - use them only on an empty or expendable
-NOR flash.
+The commands below only read and are safe with your drive C: on the NOR flash. The write tests (commands with the word
+`yes`, for example `n wtest yes <sector>`) erase and write NOR flash sectors, but only sectors behind drive C: (on a
+16 MB chip the last 188 KB, sectors 4049 to 4095), which C: does not use. A sector inside C: is refused before
+anything is sent to the chip. `n id` shows the size of the chip.
 
 | Command | Test |
 |---|---|
@@ -115,7 +120,7 @@ NOR flash.
 | `led test` | shows each LED colour for half a second |
 
 At the start the LED blinks red once if the PSRAM check fails, twice if a NOR flash answers but is not a supported
-type (`n id` then shows its ID and "not supported") or does not work. Without a NOR flash the check only reports
+type (`n id` then shows its ID and "not supported"), fails its read check or does not work. Without a NOR flash the check only reports
 "no NOR flash (optional)". To go back, load the normal firmware.
 
 ## The diagnostic console (USB)

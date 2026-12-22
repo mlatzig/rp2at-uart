@@ -63,12 +63,12 @@ int main(void)
     run_pit_tests();
     run_psram_scan_tests();
     run_psram_tests();
-    run_qspi_level_tests();
     run_rt_tests();
     run_rtclock_tests();
     run_settings_tests();
     run_sim_nor_tests();
     run_speaker_led_tests();
+    run_spi_prog_tests();
     run_spsc_tests();
     run_term_in_tests();
     run_term_keys_tests();

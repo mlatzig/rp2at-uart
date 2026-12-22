@@ -7,7 +7,7 @@
 #include "rp2atu/led.h"
 
 /* The WS2812 on the RP2040-Zero (GP16) as the status LED - PIO
- * pio1 (pio0 belongs to the QSPI bus). The PIO program is built at run time (11 instructions): it pulls one 24-bit
+ * pio1 (pio0 belongs to the SPI bus). The PIO program is built at run time (11 instructions): it pulls one 24-bit
  * word, shifts it out at 800 kbit/s and then holds the line low for about 1 ms (latch) before it takes the next word.
  *
  * Non-blocking: ws2812_set puts the colour into the TX FIFO at once; a colour still waiting there is replaced - the

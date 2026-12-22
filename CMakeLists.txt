@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 set(RP2ATU_SYS_KHZ 200000 CACHE STRING "Start system clock of the bench in kHz (200000 or 252000)")
 option(RP2ATU_HOST "Host build (unit tests) instead of the firmware" OFF)
 # The version, one place for both project() calls (cmake/version.cmake: banner, CDC start line, picotool info)
-set(RP2ATU_PROJECT_VERSION 1.0.0)
+set(RP2ATU_PROJECT_VERSION 1.1.0)
 
 if(RP2ATU_HOST)
     project(rp2at_uart VERSION ${RP2ATU_PROJECT_VERSION} LANGUAGES C)
@@ -178,13 +178,13 @@ if(RP2ATU_HOST)
     # the screen snapshot as UTF-8 text: the box "System Configuration" (U2) with the runner's fake board info
     add_test(NAME vt_snapshot COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rp2atu_host>
         "-DARGS=--headless|--dump-text-at|3000" -DEXPECT_EXIT=0
-        "-DEXPECT=RP2AT-UART System Configuration|Processor     : 80286|Ext. Memory   : 6144 KB|Display       : CGA (text only)|Floppy A:     : None|Hard Disk C:  : none (no NOR)|Boot Order    : C:, A: (no C:)|QSPI Speed    : Normal|NOR Flash     : not found|Boot failed"
+        "-DEXPECT=RP2AT-UART System Configuration|Processor     : 80286|Ext. Memory   : 6144 KB|Display       : CGA (text only)|Floppy A:     : None|Hard Disk C:  : none (no NOR)|Boot Order    : C:, A: (no C:)|PSRAM         : -|NOR Flash     : not found|Boot failed"
         -P ${HOST_CASE_SCRIPT})
 
     # U3 task 2: the NOR row and the notes under the box from --nor-id (the policy's decision for that ID)
     add_test(NAME host_nor_box_supported COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rp2atu_host>
         "-DARGS=--headless|--nor-id|EF4018|--dump-text-at|3000" -DEXPECT_EXIT=0
-        "-DEXPECT=NOR Flash     : W25Q128 16 MB QPI|Boot failed" "-DREJECT=not supported|not found"
+        "-DEXPECT=NOR Flash     : W25Q128 16 MB|Boot failed" "-DREJECT=not supported|not found"
         -P ${HOST_CASE_SCRIPT})
     add_test(NAME host_nor_box_unsupported COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rp2atu_host>
         "-DARGS=--headless|--nor-id|EF4019|--dump-text-at|3000" -DEXPECT_EXIT=0
@@ -254,14 +254,14 @@ if(RP2ATU_HOST)
         "-DPRE_COMMAND=${CMAKE_COMMAND}|-E|rm|-f|${HDD_BLANK_NOR}"
         "-DARGS=--headless|--floppy|${CMAKE_CURRENT_BINARY_DIR}/boot_ok.img|--hdd|${HDD_BLANK_NOR}|--dump-text-at|3000"
         -DEXPECT_EXIT=0
-        "-DEXPECT=Hard Disk C:  : 15.75 MB (empty)|Boot Order    : C:, A:|NOR Flash     : W25Q128 16 MB QPI|Booting from C:<LF>No boot sector on C:<LF>BOOT OK from A:"
+        "-DEXPECT=Hard Disk C:  : 15.75 MB (empty)|Boot Order    : C:, A:|NOR Flash     : W25Q128 16 MB|Booting from C:<LF>No boot sector on C:<LF>BOOT OK from A:"
         "-DREJECT=(no C:)" "-DPOST_CHECK=${HEXFILE_ARGS}|norcheck|${HDD_BLANK_NOR}|16|blank" -P ${HOST_CASE_SCRIPT})
     set(HDD_FOREIGN_NOR ${CMAKE_CURRENT_BINARY_DIR}/hdd_foreign.nor)
     add_test(NAME hdd_boot_fallback_foreign COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rp2atu_host>
         "-DPRE_COMMAND=${HEXFILE_ARGS}|norfill|${HDD_FOREIGN_NOR}|8|foreign"
         "-DARGS=--headless|--floppy|${CMAKE_CURRENT_BINARY_DIR}/boot_ok.img|--hdd|${HDD_FOREIGN_NOR}|--nor-size|8|--dump-text-at|3000"
         -DEXPECT_EXIT=0
-        "-DEXPECT=Hard Disk C:  : 7.88 MB (empty)|NOR Flash     : W25Q64 8 MB QPI|No boot sector on C:<LF>BOOT OK from A:"
+        "-DEXPECT=Hard Disk C:  : 7.88 MB (empty)|NOR Flash     : W25Q64 8 MB|No boot sector on C:<LF>BOOT OK from A:"
         "-DPOST_CHECK=${HEXFILE_ARGS}|norcheck|${HDD_FOREIGN_NOR}|8|foreign" -P ${HOST_CASE_SCRIPT})
     # setup "Erase C: (whole NOR)" on a 4 MB chip with foreign content: Up (wraps to the entry), Enter, Y - the
     # erase runs as store steps in the main loop; F10 restarts: C: is now a formatted, fully erased 3.75 MB disk (FFh:
@@ -1108,15 +1108,16 @@ else()
     add_executable(bench src/hw/main_bench.c src/hw/bench_led.c src/hw/bench_uart.c src/hw/bench_vt.c src/hw/ws2812.c
                          src/hw/bench_psram.c src/hw/bench_clock.c src/hw/board_clock.c src/hw/bench_nor.c src/hw/bench_margin.c src/hw/bench_diag.c
                          src/hw/bench_flash.c src/hw/bench_rtc.c src/hw/rtc_i2c.c
-                         src/hw/psram_spi.c src/hw/psram_qpi.c src/hw/qspi_bus.c src/hw/nor_spi.c)
+                         src/hw/spi_bus.c src/hw/psram_spi.c src/hw/nor_spi.c)
     target_include_directories(bench PRIVATE src/hw)
-    target_link_libraries(bench rp2atu_core pico_stdlib pico_unique_id hardware_pio hardware_clocks hardware_spi
+    target_link_libraries(bench rp2atu_core pico_stdlib pico_unique_id hardware_pio hardware_clocks
                           hardware_dma hardware_uart hardware_gpio hardware_vreg hardware_adc hardware_pll hardware_watchdog
                           hardware_flash pico_flash pico_multicore hardware_i2c)
-    # the QPI transfer loops run with interrupts off and CS low: -O2 even in the Debug preset (tCEM, `p speed`); the
-    # NOR read loop must keep up with the state machine and the NOR transaction encoder runs once per transaction
-    set_source_files_properties(src/hw/psram_qpi.c src/hw/nor_spi.c src/core/nor_cmd.c src/core/nor_dev.c
-                                PROPERTIES COMPILE_OPTIONS "-O2")
+    # the SPI bus transaction runs with interrupts off and CS low and must keep up with the state machine: -O2 even in
+    # the Debug preset (tCEM, `p speed`); likewise the PSRAM transfer wrappers and the NOR driver, which run once per
+    # transaction
+    set_source_files_properties(src/hw/spi_bus.c src/hw/psram_spi.c src/hw/nor_spi.c src/core/nor_cmd.c
+                                src/core/nor_dev.c PROPERTIES COMPILE_OPTIONS "-O2")
     target_compile_options(bench PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(bench PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
                                RU_BOARD_NAME="${PICO_BOARD}" RP2ATU_SYS_KHZ=${RP2ATU_SYS_KHZ})
@@ -1129,10 +1130,10 @@ else()
     rp2atu_flash_guard(bench)
     pico_add_extra_outputs(bench)
     rp2atu_flash_targets(bench)
-    # tCEM guard: no call between `cpsid i` and `msr PRIMASK` in the QPI/NOR transfer functions (cmake/qpi_guard.cmake)
+    # bus guard: no call between `cpsid i` and `msr PRIMASK` in the SPI bus transaction (cmake/spi_guard.cmake)
     add_custom_command(TARGET bench POST_BUILD
                        COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP} -DELF=$<TARGET_FILE:bench>
-                               -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/qpi_guard.cmake
+                               -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spi_guard.cmake
                        VERBATIM)
 
     # U1: the machine firmware (core 0: AT machine, PSRAM behind the cache, embedded floppy). The core once more as a
@@ -1142,32 +1143,10 @@ else()
     if(NOT RP2ATU_EMU_SYS_KHZ MATCHES "^(200000|252000)$")
         message(FATAL_ERROR "RP2ATU_EMU_SYS_KHZ=${RP2ATU_EMU_SYS_KHZ}: 200000 or 252000")
     endif()
-    # U2: QSPI (PSRAM + NOR) timing level of rp2atu/rp2atu_test (rp2atu/qspi_level.h, clock_plan.c): auto = normal, and
-    # once more at safe (about half the SCK) if the start-up PSRAM self-test fails (LED orange code 3); normal / safe =
-    # that level only. No setup field. The bench keeps its own commands (p safe / n safe).
-    set(RP2ATU_QSPI_SPEED auto CACHE STRING "rp2atu/rp2atu_test: QSPI timing level (auto, normal or safe)")
-    set_property(CACHE RP2ATU_QSPI_SPEED PROPERTY STRINGS auto normal safe)
-    if(RP2ATU_QSPI_SPEED STREQUAL "auto")
-        set(RP2ATU_QSPI_SPEED_ID 0)
-    elseif(RP2ATU_QSPI_SPEED STREQUAL "normal")
-        set(RP2ATU_QSPI_SPEED_ID 1)
-    elseif(RP2ATU_QSPI_SPEED STREQUAL "safe")
-        set(RP2ATU_QSPI_SPEED_ID 2)
-    else()
-        message(FATAL_ERROR "RP2ATU_QSPI_SPEED=${RP2ATU_QSPI_SPEED}: auto, normal or safe")
-    endif()
-    # Probe build: the self-test at the normal level reports a failure (tests the auto fallback on the board)
-    option(RP2ATU_QSPI_FAIL_NORMAL "rp2atu/rp2atu_test: inject a failed PSRAM self-test at the normal QSPI level" OFF)
-    if(RP2ATU_QSPI_FAIL_NORMAL)
-        set(RP2ATU_QSPI_FAIL_NORMAL_ID 1)
-    else()
-        set(RP2ATU_QSPI_FAIL_NORMAL_ID 0)
-    endif()
-    # U3 task 2: probe build, falsify the NOR start-up result (A: only must still boot; box and start line show the case):
-    # absent (ID 00 00 00), unsupported (ID EF 40 19), readfail (the read check fails at every level: "read check failed"),
-    # readfail_normal (fails at the normal level only: PSRAM + NOR move to safe, "Safe (auto)")
-    set(RP2ATU_NOR_PROBE off CACHE STRING "rp2atu/rp2atu_test: falsify the NOR start-up (off, absent, unsupported, readfail, readfail_normal)")
-    set_property(CACHE RP2ATU_NOR_PROBE PROPERTY STRINGS off absent unsupported readfail readfail_normal)
+    # Probe build: falsify the NOR start-up result (A: only must still boot; box and start line show the case):
+    # absent (ID 00 00 00), unsupported (ID EF 40 19), readfail (the read check fails: "read check failed")
+    set(RP2ATU_NOR_PROBE off CACHE STRING "rp2atu/rp2atu_test: falsify the NOR start-up (off, absent, unsupported, readfail)")
+    set_property(CACHE RP2ATU_NOR_PROBE PROPERTY STRINGS off absent unsupported readfail)
     if(RP2ATU_NOR_PROBE STREQUAL "off")
         set(RP2ATU_NOR_PROBE_ID 0)
     elseif(RP2ATU_NOR_PROBE STREQUAL "absent")
@@ -1176,10 +1155,8 @@ else()
         set(RP2ATU_NOR_PROBE_ID 2)
     elseif(RP2ATU_NOR_PROBE STREQUAL "readfail")
         set(RP2ATU_NOR_PROBE_ID 3)
-    elseif(RP2ATU_NOR_PROBE STREQUAL "readfail_normal")
-        set(RP2ATU_NOR_PROBE_ID 4)
     else()
-        message(FATAL_ERROR "RP2ATU_NOR_PROBE=${RP2ATU_NOR_PROBE}: off, absent, unsupported, readfail or readfail_normal")
+        message(FATAL_ERROR "RP2ATU_NOR_PROBE=${RP2ATU_NOR_PROBE}: off, absent, unsupported or readfail")
     endif()
     # test builds only: the interactive rp2atu never falsifies the NOR result
     set(RP2ATU_NOR_PROBE_ID_rp2atu_test ${RP2ATU_NOR_PROBE_ID})
@@ -1257,7 +1234,7 @@ else()
            "preset first (cmake --preset host, cmake --build build-host), then re-run cmake")
     set(RP2ATU_FW_SOURCES src/hw/main_rp2atu.c src/hw/term_core1.c src/hw/uart_term.c src/hw/psram_backend.c
         src/hw/floppy_image.S src/hw/ws2812.c src/hw/settings_flash.c
-        src/hw/board_clock.c src/hw/psram_spi.c src/hw/psram_qpi.c src/hw/qspi_bus.c src/hw/nor_spi.c
+        src/hw/board_clock.c src/hw/spi_bus.c src/hw/psram_spi.c src/hw/nor_spi.c
         src/hw/usb_desc.c src/hw/usb_msc_glue.c src/hw/bflash.c src/hw/board_wdog.c src/hw/rtc_i2c.c)
     # U5 task 6: watchdog test keys in the interactive firmware (Ctrl+] w = core 1 stalls,
     # Ctrl+] W = core 0 stalls, Ctrl+] p = panic, Ctrl+] h = HardFault, Ctrl+] d = USB disconnect without the interrupt
@@ -1318,8 +1295,7 @@ else()
         add_dependencies(${fw} rp2atu_build_id)
         target_include_directories(${fw} PRIVATE src/hw ${RP2ATU_GENERATED_DIR})
         target_compile_definitions(${fw} PRIVATE "RP2ATU_FLOPPY=\"${RP2ATU_FLOPPY_${fw}}\"" RP2ATU_SYS_KHZ=${RP2ATU_EMU_SYS_KHZ}
-            PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0 RP2ATU_QSPI_SPEED_ID=${RP2ATU_QSPI_SPEED_ID}
-            RP2ATU_QSPI_FAIL_NORMAL=${RP2ATU_QSPI_FAIL_NORMAL_ID} RP2ATU_NOR_PROBE_ID=${RP2ATU_NOR_PROBE_ID_${fw}})
+            PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0 RP2ATU_NOR_PROBE_ID=${RP2ATU_NOR_PROBE_ID_${fw}})
         # The M0+ has no divide instruction: the core's RAM code (REP batches, shifts, PIT/CMOS/rt clocks) calls the
         # SDK's divider and 64-bit multiply wrappers - in RAM as well, not through XIP.
         target_compile_definitions(${fw} PRIVATE PICO_DIVIDER_IN_RAM=1 PICO_INT64_OPS_IN_RAM=1)
@@ -1331,7 +1307,7 @@ else()
         # runtime does not (core 0 then never uses sleep_ms / alarms).
         target_compile_definitions(${fw} PRIVATE PICO_RUNTIME_SKIP_INIT_DEFAULT_ALARM_POOL=1)
         target_link_libraries(${fw} rp2atu_core_board pico_stdlib pico_multicore hardware_pio hardware_clocks
-            hardware_spi hardware_dma hardware_uart hardware_irq hardware_gpio hardware_vreg hardware_adc hardware_pll
+            hardware_dma hardware_uart hardware_irq hardware_gpio hardware_vreg hardware_adc hardware_pll
             hardware_watchdog hardware_flash pico_flash hardware_i2c)
         target_compile_options(${fw} PRIVATE -Wall -Wextra -Werror)
         # U5: the application owns TinyUSB - composite device CDC (0/1) + reset (2) + MSC (3), descriptors
@@ -1357,8 +1333,7 @@ else()
         rp2atu_flash_targets(${fw})   # flash_usb_rp2atu, flash_usb_rp2atu_test
         add_custom_command(TARGET ${fw} POST_BUILD
                            COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP} -DELF=$<TARGET_FILE:${fw}>
-                                   -DFUNCS=ru_pp_qpi_read,ru_pp_qpi_write
-                                   -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/qpi_guard.cmake
+                                   -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spi_guard.cmake
                            VERBATIM)
     endforeach()
 

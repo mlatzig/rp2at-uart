@@ -41,19 +41,6 @@ void ru_psram_scan_check(ru_psram_scan_t *s, uint32_t addr, const uint8_t *got, 
     s->bytes += n;
 }
 
-int ru_psram_scan_sio_line(const ru_psram_scan_t *s)
-{
-    int line = -1;
-    for (unsigned b = 0; b < 8u; b++) {
-        if (s->bit_err[b] == 0u)
-            continue;
-        if (line >= 0 && line != (int)(b & 3u))
-            return -1;
-        line = (int)(b & 3u);
-    }
-    return line;
-}
-
 void ru_psram_scan_describe(const ru_psram_scan_t *s, char *buf, size_t n)
 {
     if (n == 0u)
@@ -62,22 +49,6 @@ void ru_psram_scan_describe(const ru_psram_scan_t *s, char *buf, size_t n)
         snprintf(buf, n, "%lu errors in %lu bytes", (unsigned long)s->errors, (unsigned long)s->bytes);
         return;
     }
-    int line = ru_psram_scan_sio_line(s);
-    char tail[24] = "";
-    if (line >= 0)
-        snprintf(tail, sizeof tail, ", all on SIO%d", line);
-    snprintf(buf, n, "%lu errors in %lu bytes, first at %06lXh (want %02Xh, got %02Xh)%s", (unsigned long)s->errors,
-             (unsigned long)s->bytes, (unsigned long)s->first[0].addr, s->first[0].want, s->first[0].got, tail);
-}
-
-uint32_t ru_psram_spi_burst(uint32_t sck_hz, unsigned hdr_bytes)
-{
-    uint64_t bytes = (uint64_t)sck_hz * RU_PSRAM_TCEM_BUDGET_NS / 1000000000u / 8u;
-    if (bytes <= hdr_bytes)
-        return 0u;
-    uint64_t room = bytes - hdr_bytes;
-    uint32_t b = 1u;
-    while (b * 2u <= room && b * 2u <= RU_PSRAM_MAX_XFER)
-        b *= 2u;
-    return b;
+    snprintf(buf, n, "%lu errors in %lu bytes, first at %06lXh (want %02Xh, got %02Xh)", (unsigned long)s->errors,
+             (unsigned long)s->bytes, (unsigned long)s->first[0].addr, s->first[0].want, s->first[0].got);
 }

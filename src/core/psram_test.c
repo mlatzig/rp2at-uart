@@ -211,6 +211,16 @@ static bool one_bit(unsigned v)
     return v != 0u && (v & (v - 1u)) == 0u;
 }
 
+/* got is want shifted by one bit position on the wire (one bit late or early, any bit shifted in): the typical
+ * symptom of a sample point one slot off */
+static bool shifted_by_one(uint8_t want, uint8_t got)
+{
+    for (unsigned in = 0; in < 2u; in++)
+        if (got == (uint8_t)((unsigned)want >> 1 | in << 7) || got == (uint8_t)((unsigned)want << 1 | in))
+            return true;
+    return false;
+}
+
 void ru_psram_test_describe(const ru_psram_test_result_t *r, char *buf, size_t n)
 {
     if (n == 0u)
@@ -227,10 +237,10 @@ void ru_psram_test_describe(const ru_psram_test_result_t *r, char *buf, size_t n
     unsigned x = (unsigned)(r->want ^ r->got);
     if (r->has_alias)
         snprintf(hint, sizeof hint, "; reads data of %06lXh", (unsigned long)r->alias_addr);
-    else if (one_bit(x & 0x0Fu) && (x & 0x0Fu) == (x >> 4))
-        snprintf(hint, sizeof hint, "; SIO%u wrong in both nibbles", bit_index(x & 0x0Fu));
     else if (one_bit(x))
         snprintf(hint, sizeof hint, "; data bit %u", bit_index(x));
+    else if (shifted_by_one(r->want, r->got))
+        snprintf(hint, sizeof hint, "; shifted by one bit (sample point)");
     snprintf(buf, n, "FAILED at %06lXh (pass %u: want %02Xh, got %02Xh%s)", (unsigned long)r->addr, (unsigned)r->pass,
              (unsigned)r->want, (unsigned)r->got, hint);
 }

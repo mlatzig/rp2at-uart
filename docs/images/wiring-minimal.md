@@ -10,35 +10,40 @@ This is all the emulated PC needs: the Zero, the 8 MB PSRAM (its memory) and a U
 | 2 | black | GND | ground | PSRAM: GND / VSS (pin 4) | - |
 | 3 | orange | GP1 | CS (chip select, active low) | PSRAM: CS / CE# (pin 1) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
 | 4 | gold | GP2 | SCLK (clock) | PSRAM: SCLK (pin 6) | - |
-| 5 | green | GP3 | SIO0 (data 0) | PSRAM: SIO0 / SI (pin 5) | - |
-| 6 | blue | GP4 | SIO1 (data 1) | PSRAM: SIO1 / SO (pin 2) | - |
-| 7 | purple | GP5 | SIO2 (data 2) | PSRAM: SIO2 (pin 3) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
-| 8 | brown | GP6 | SIO3 (data 3) | PSRAM: SIO3 (pin 7) | 10 kΩ pull-up to 3V3 (on the module, or add it) |
-| 9 | teal | GP12 | UART0 TX: Zero sends -> adapter RXD | USB-serial adapter: RXD | - |
-| 10 | magenta | GP13 | UART0 RX: Zero receives <- adapter TXD | USB-serial adapter: TXD | - |
-| 11 | black | GND | ground (common with the Zero) | USB-serial adapter: GND | - |
+| 5 | green | GP3 | MOSI (data from the Zero to the chip) | PSRAM: SI / SIO0 (pin 5) | - |
+| 6 | blue | GP4 | MISO (data from the chip to the Zero) | PSRAM: SO / SIO1 (pin 2) | - |
+| 7 | teal | GP12 | UART0 TX: Zero sends -> adapter RXD | USB-serial adapter: RXD | - |
+| 8 | magenta | GP13 | UART0 RX: Zero receives <- adapter TXD | USB-serial adapter: TXD | - |
+| 9 | black | GND | ground (common with the Zero) | USB-serial adapter: GND | - |
 
-Not connected: the adapter's VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.
+Not connected: GP5 and GP6 of the Zero (reserved - the firmware drives them high), the adapter's VCC / 5V / 3V3 pin, DTR, RTS and CTS; the Zero's 5V pin.
+
+**Pins tied to 3V3**
+
+Connect these chip pins straight to 3V3 (no resistor, no wire to the Zero):
+
+| Chip pin | Connect to | Why | On the author's board |
+|---|---|---|---|
+| PSRAM: SIO2 (pin 3) | 3V3 | not used in 1-bit SPI mode; tied high so that it does not float | pin 3 on GP5, 10 kΩ R6 to 3V3 |
+| PSRAM: SIO3 (pin 7) | 3V3 | not used in 1-bit SPI mode; tied high so that it does not float | pin 7 on GP6, 10 kΩ R2 to 3V3 |
 
 **Pull-up resistors**
 
 | Line | Pull-up | Why | On the author's board |
 |---|---|---|---|
 | CS1 (GP1) | 10 kΩ pull-up to 3V3 | keeps the PSRAM switched off while the Zero starts and while the other chip on the bus talks | R3 |
-| SIO2 (GP5) | 10 kΩ pull-up to 3V3 | keeps SIO2 (/WP on a flash chip) high while nobody drives it | R6 |
-| SIO3 (GP6) | 10 kΩ pull-up to 3V3 | keeps SIO3 (/HOLD on a flash chip) high while nobody drives it | R2 |
 
-CS must be high while the Zero starts, otherwise the PSRAM may listen to the bus by mistake. SIO2 and SIO3 are the /WP and /HOLD pins of a flash chip; the pull-ups keep them inactive while no chip drives the lines. One pull-up per line is enough, even with a second chip on the bus. Many modules already have these resistors - check your module; if it has none, add them.
+CS must be high while the Zero starts, otherwise the PSRAM may listen to the bus by mistake. SCLK, MOSI and MISO need no pull-up. Many modules already have these resistors - check your module; if it has none, add them.
 
 **Power**
 
 - The Zero gets its power from its USB-C socket (the same cable is used to load the firmware).
-- The Zero's 3V3 pin feeds the PSRAM. The pull-up resistors go to the same 3V3.
+- The Zero's 3V3 pin feeds the PSRAM. The pull-up resistor and pins 3 and 7 of the chip go to the same 3V3.
 - A 100 nF capacitor between VCC and GND, close to the chip (many modules already have one; otherwise add it).
 - All GND pins are connected together (Zero, PSRAM, adapter).
 - Do not connect the adapter's VCC, 5V or 3V3 pin: the adapter gets its power from your computer.
 
 **Check your module**
 
-- **PSRAM module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SIO0 = SI = DI = IO0, SIO1 = SO = DO = IO1, SIO2 = WP = /WP = IO2, SIO3 = HOLD = /HOLD = IO3. The pin numbers in the table are the pins of the SOP-8 chip. Tested: APS6404L-3SQR. Pin-compatible ESP-PSRAM64H and LY68L6400: not tested. Check whether the module already has the pull-ups (10 kΩ on CS, SIO2, SIO3) and the 100 nF capacitor - otherwise add them.
+- **PSRAM module:** A 3.3 V part without a voltage regulator or level shifter on the module. The pin order differs from module to module: follow the names, not the positions. Typical names: CS = CE = CE# = /CS, SCLK = CLK = SCK, SI = DI = SIO0 = IO0 (MOSI, data into the chip), SO = DO = SIO1 = IO1 (MISO, data out of the chip), /WP = WP = SIO2 = IO2 (pin 3), /HOLD = HOLD = SIO3 = IO3 (pin 7). The pin numbers in the table are the pins of the SOP-8 chip. Tested: APS6404L-3SQR. Pin-compatible ESP-PSRAM64H and LY68L6400: not tested. Check whether the module already has the pull-up (10 kΩ on CS) and the 100 nF capacitor - otherwise add them. If the module already connects pins 3 and 7 to VCC, leave them as they are.
 - **USB-serial adapter:** Any CH340 adapter (CH340G, CH340C, CH340E) with a 3.3 V / 5 V jumper or switch: set it to 3.3 V. TXD and RXD are named from the adapter's point of view: the adapter's TXD goes to the Zero's RX (GP13), its RXD to the Zero's TX (GP12) - the lines cross. DTR, RTS and CTS stay unconnected.

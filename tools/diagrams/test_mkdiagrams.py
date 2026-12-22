@@ -1,4 +1,5 @@
-"""Unit tests of mkdiagrams.py: stable output, every wire in picture and table, pull-ups present, pins = firmware.
+"""Unit tests of mkdiagrams.py: stable output, every wire in picture and table, pull-ups and 3V3 ties present, pins =
+firmware.
 
 Run: python3 -m unittest test_mkdiagrams   (in tools/diagrams; ctest mkdiagrams_py)
 """
@@ -17,14 +18,20 @@ PORT_DIR = os.path.join(mk.HERE, "..", "..", "include", "rp2atu", "port")
 
 # Pull-ups per diagram: wire key -> (value, shared with an earlier step)
 EXPECTED_PULLUPS = {
-    "wiring-minimal": {"cs1": ("10 kΩ", False), "sio2": ("10 kΩ", False), "sio3": ("10 kΩ", False)},
+    "wiring-minimal": {"cs1": ("10 kΩ", False)},
     "wiring-rtc": {"sda": ("4.7 kΩ", False), "scl": ("4.7 kΩ", False)},
-    "wiring-nor": {"cs2": ("10 kΩ", False), "sio2": ("10 kΩ", True), "sio3": ("10 kΩ", True)},
+    "wiring-nor": {"cs2": ("10 kΩ", False)},
+}
+# Chip pins tied straight to 3V3 (pin 3 = /WP, pin 7 = /HOLD of the memory chips)
+EXPECTED_TIES = {
+    "wiring-minimal": {("psram", "WP"), ("psram", "HOLD")},
+    "wiring-rtc": set(),
+    "wiring-nor": {("nor", "WP"), ("nor", "HOLD")},
 }
 # Crossings (drawn as hops): GND and 3V3 sit next to each other on the Zero, one crossing cannot be avoided
 EXPECTED_HOPS = {"wiring-minimal": 1, "wiring-rtc": 1, "wiring-nor": 0}
-# SOP-8 pin numbers of the QSPI chips (APS6404L and W25Qxx share the pin-out)
-SOP8 = {"CS": 1, "SIO1": 2, "SIO2": 3, "GND": 4, "SIO0": 5, "SCLK": 6, "SIO3": 7, "VCC": 8}
+# SOP-8 pin numbers of the memory chips (APS6404L and W25Qxx share the pin-out)
+SOP8 = {"CS": 1, "SO": 2, "WP": 3, "GND": 4, "SI": 5, "SCLK": 6, "HOLD": 7, "VCC": 8}
 
 
 def diagrams():
@@ -44,6 +51,20 @@ def pullup_boxes(d, p):
     and text, and the value label, each as (x0, y0, x1, y1)."""
     y = mk.pullup_y(d, p)
     return [(p.x - 10, y - 50, p.x + 10, y - 4), (p.x + 8, y - 25, p.x + 44, y - 11)]
+
+
+def tie_box(d, t):
+    """Area of a tie: from its 3V3 text left of the bar to the pin, as (x0, y0, x1, y1)."""
+    bx, y = mk.tie_geometry(d, t)
+    return (bx - 30, y - 10, d.pin(t.end).x - 6, y + 10)
+
+
+def tie_rows(md):
+    if "**Pins tied to 3V3**" not in md:
+        return []
+    part = md.split("**Pins tied to 3V3**", 1)[1].split("**Pull-up resistors**", 1)[0]
+    return [[c.strip() for c in line.strip().strip("|").split("|")]
+            for line in part.splitlines() if line.startswith("| ") and not line.startswith("| Chip pin")]
 
 
 def table_rows(md):
@@ -195,20 +216,44 @@ class PictureAndTable(unittest.TestCase):
             self.assertIn("Many modules already have these resistors", md)
             self.assertIn("add them", md)
 
+    def test_ties_present(self):
+        for d in diagrams():
+            exp = EXPECTED_TIES[d.name]
+            self.assertEqual({t.end for t in d.ties}, exp, d.name)
+            root = ET.fromstring(mk.render_svg(d).encode("utf-8"))
+            groups = [g for g in root.iter(SVG_NS + "g") if (g.get("id") or "").startswith("tie-")]
+            self.assertEqual(sorted(g.get("data-pin") for g in groups),
+                             sorted("%s %s" % (d.modules[m].name, k) for m, k in exp), d.name)
+            for g in groups:
+                self.assertEqual(g.get("data-to"), "3V3")
+                self.assertEqual([t.text for t in g.iter(SVG_NS + "text")], ["3V3"])
+                for ln in g.iter(SVG_NS + "line"):
+                    self.assertEqual(ln.get("stroke"), mk.COLOURS["red"])
+            rows = tie_rows(mk.render_md(d))
+            self.assertEqual(len(rows), len(exp), d.name)
+            for t, row in zip(d.ties, rows):
+                self.assertEqual(row[0], "%s: %s" % (d.modules[t.end[0]].name, d.pin(t.end).label))
+                self.assertEqual(row[1], "3V3")
+                self.assertTrue(row[2] and row[3])
+            for t in d.ties:
+                self.assertFalse(d.pin(t.end).nc)
+                for w in d.wires:
+                    self.assertNotEqual(w.b, t.end, "%s: %s is tied and wired" % (d.name, t.key))
+
 
 class PinsMatchFirmware(unittest.TestCase):
     def test_gpio_numbers(self):
-        cs1 = header_define("RU_PP_PIN_CS", "psram_port.h")
-        sck = header_define("RU_PP_PIN_SCK", "psram_port.h")
-        sio0 = header_define("RU_PP_PIN_SIO0", "psram_port.h")
-        cs2 = header_define("RU_NS_PIN_CS2", "nor_spi.h")
-        self.assertEqual(cs2, header_define("RU_PP_PIN_CS2", "psram_port.h"))
+        cs1 = header_define("RU_BUS_PIN_CS1", "spi_bus.h")
+        sck = header_define("RU_BUS_PIN_SCK", "spi_bus.h")
+        mosi = header_define("RU_BUS_PIN_MOSI", "spi_bus.h")
+        miso = header_define("RU_BUS_PIN_MISO", "spi_bus.h")
+        cs2 = header_define("RU_BUS_PIN_CS2", "spi_bus.h")
         sda = header_define("RU_RTC_SDA_PIN", "rtc_i2c.h")
         scl = header_define("RU_RTC_SCL_PIN", "rtc_i2c.h")
         tx = header_define("UART_TERM_PIN_TX", "uart_term.h")
         rx = header_define("UART_TERM_PIN_RX", "uart_term.h")
-        want = {"cs1": cs1, "sclk": sck, "sio0": sio0, "sio1": sio0 + 1, "sio2": sio0 + 2, "sio3": sio0 + 3,
-                "cs2": cs2, "sda": sda, "scl": scl, "tx": tx, "rx": rx}
+        want = {"cs1": cs1, "sclk": sck, "mosi": mosi, "miso": miso, "cs2": cs2, "sda": sda, "scl": scl, "tx": tx,
+                "rx": rx}
         seen = set()
         for d in diagrams():
             for w in d.wires:
@@ -222,6 +267,16 @@ class PinsMatchFirmware(unittest.TestCase):
                 else:
                     self.fail("%s/%s: unknown wire" % (d.name, w.key))
         self.assertEqual(seen, set(want))
+
+    def test_reserved_pins_unconnected(self):
+        # GP5/GP6 are driven high by the firmware (reserved): no diagram wires anything to them
+        reserved = ["GP%d" % header_define(n, "spi_bus.h") for n in ("RU_BUS_PIN_WP", "RU_BUS_PIN_HOLD")]
+        self.assertEqual(reserved, ["GP5", "GP6"])
+        for d in diagrams():
+            for k in reserved:
+                self.assertTrue(d.modules["zero"].pins[k].nc, "%s: %s" % (d.name, k))
+            for w in d.wires:
+                self.assertNotIn(w.a[1], reserved, "%s/%s" % (d.name, w.key))
 
     def test_uart_crossed_and_i2c_names(self):
         for d in diagrams():
@@ -239,8 +294,11 @@ class PinsMatchFirmware(unittest.TestCase):
                 m = d.modules[w.b[0]]
                 if m.key not in ("psram", "nor"):
                     continue
-                key = {"cs1": "CS", "cs2": "CS"}.get(w.key, w.net if w.net in SOP8 else w.b[1])
+                key = w.b[1]
                 self.assertTrue(d.pin(w.b).label.endswith("(pin %d)" % SOP8[key]), "%s/%s" % (d.name, w.key))
+            for t in d.ties:
+                self.assertIn(t.end[1], ("WP", "HOLD"))
+                self.assertTrue(d.pin(t.end).label.endswith("(pin %d)" % SOP8[t.end[1]]), "%s/%s" % (d.name, t.key))
 
 
 class Geometry(unittest.TestCase):
@@ -286,6 +344,20 @@ class Geometry(unittest.TestCase):
                             hit = (max(min(u1, u2), x0) <= min(max(u1, u2), x1) and
                                    max(min(v1, v2), y0) <= min(max(v1, v2), y1))
                             self.assertFalse(hit, "%s: pull-up %s touches wire %s" % (d.name, p.key, w.key))
+
+    def test_ties_clear_of_wires_and_pullups(self):
+        for d in diagrams():
+            for t in d.ties:
+                x0, y0, x1, y1 = tie_box(d, t)
+                for w in d.wires:
+                    for (u1, v1), (u2, v2) in mk.segments(mk.wire_points(d, w)):
+                        hit = (max(min(u1, u2), x0) <= min(max(u1, u2), x1) and
+                               max(min(v1, v2), y0) <= min(max(v1, v2), y1))
+                        self.assertFalse(hit, "%s: tie %s touches wire %s" % (d.name, t.key, w.key))
+                for p in d.pullups:
+                    for a0, b0, a1, b1 in pullup_boxes(d, p):
+                        hit = max(a0, x0) <= min(a1, x1) and max(b0, y0) <= min(b1, y1)
+                        self.assertFalse(hit, "%s: tie %s touches pull-up %s" % (d.name, t.key, p.key))
 
     def test_white_background(self):
         for d in diagrams():

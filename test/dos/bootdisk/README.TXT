@@ -1,6 +1,6 @@
 RP2AT-UART boot floppy
 ======================
-Firmware version 1.0.0
+Firmware version 1.1.0
 
 This floppy (drive A:, 720 KB, read-only) starts FreeDOS 1.4 and holds
 GW-BASIC and a few tools. The PC is an emulated AT (80286, text mode).

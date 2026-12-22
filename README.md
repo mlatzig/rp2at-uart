@@ -53,7 +53,7 @@ More: the start, the BIOS setup, the drives and the LED in [docs/using.md](docs/
 | Part | |
 |---|---|
 | Waveshare RP2040-Zero | required |
-| APS6404L-3SQR, 8 MB PSRAM (SOP-8, on an adapter or module) + 3 pull-up resistors 10 kΩ + 100 nF | required |
+| APS6404L-3SQR, 8 MB PSRAM (SOP-8, on an adapter or module) + 1 pull-up resistor 10 kΩ + 100 nF | required |
 | CH340 USB-serial adapter, set to 3.3 V | required |
 | W25Q32 / W25Q64 / W25Q128 SPI NOR flash + 10 kΩ + 100 nF | optional: drive C: |
 | DS3231 clock module | optional |

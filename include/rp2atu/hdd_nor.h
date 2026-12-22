@@ -265,6 +265,31 @@ bool hdd_nor_geometry(uint8_t capacity_code, hdd_nor_geom_t *g);
 bool hdd_nor_layout_nor(uint8_t capacity_code, hdd_nor_layout_t *l);
 /* The layout "Floppy 720K" of drive B: (768 KB region, see above). */
 void hdd_nor_layout_floppy720(hdd_nor_layout_t *l);
+/* The first 4 KB NOR sector behind the data area of C: for a JEDEC capacity code (16 MB: 4049, 8 MB: 2033,
+ * 4 MB: 977); 0 for a code without a C: layout. (Inline: only the bench uses it.) */
+static inline uint32_t hdd_nor_first_sector_behind(uint8_t capacity_code)
+{
+    hdd_nor_geom_t g;
+    if (!hdd_nor_geometry(capacity_code, &g))
+        return 0u;
+    return (g.data_base + g.homes * HDD_NOR_SECTOR) / HDD_NOR_SECTOR;
+}
+/* true if the 4 KB NOR sector lies behind C: and inside the chip of this capacity code (bench write tests that must
+ * not touch C:); false for every sector of C:, past the chip, and for a code without a C: layout. */
+static inline bool hdd_nor_sector_behind(uint8_t capacity_code, uint32_t sector)
+{
+    hdd_nor_geom_t g;
+    if (!hdd_nor_geometry(capacity_code, &g))
+        return false;
+    return sector >= hdd_nor_first_sector_behind(capacity_code) && sector < g.chip_size / HDD_NOR_SECTOR;
+}
+/* true if all count (>= 1) 4 KB NOR sectors from first lie behind C: and inside the chip (hdd_nor_sector_behind for
+ * the first and the last; no wrap-around); false for count 0. */
+static inline bool hdd_nor_range_behind(uint8_t capacity_code, uint32_t first, uint32_t count)
+{
+    return count != 0u && first <= UINT32_MAX - (count - 1u) && hdd_nor_sector_behind(capacity_code, first) &&
+           hdd_nor_sector_behind(capacity_code, first + (count - 1u));
+}
 
 /* Opens the store on nor with layout (copied; NULL or an inconsistent layout, or nor->size != layout->g.chip_size:
  * HDD_NOR_UNSUPPORTED): reads the header and sets hn->state; READY: reads the journal and completes an open record

@@ -1,6 +1,6 @@
 /* cache.h - write-back cache for guest memory.
  *
- * Sits in front of a slow line-oriented backend (on the Pico: the QPI PSRAM) and serves the CPU core's bus
+ * Sits in front of a slow line-oriented backend (on the Pico: the SPI PSRAM) and serves the CPU core's bus
  * (cpu_bus_t). Geometry at init time: line size and line count (both powers of two), 2-way set associative with LRU
  * replacement; all storage comes from the caller (no malloc, no globals).
  * Write-back with write-allocate: a write miss fills the line first, dirty lines go back to the backend on

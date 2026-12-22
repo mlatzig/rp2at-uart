@@ -6,7 +6,6 @@
 void ru_board_info_clear(ru_board_info_t *bi)
 {
     memset(bi, 0, sizeof *bi);
-    bi->qspi_level = RU_QSPI_NORMAL;
     bi->hdd_state = RU_HDD_NONE;
 }
 
@@ -28,14 +27,9 @@ void ru_board_info_set_nor(ru_board_info_t *bi, const uint8_t jedec[3])
     ru_nor_in_t in;
     memset(&in, 0, sizeof in);
     memcpy(in.jedec, jedec, 3u);
-    in.sr2 = RU_ND_SR2_QE;
-    in.speed = RU_QSPI_SPEED_AUTO;
-    in.level = RU_QSPI_NORMAL;
     ru_nor_decision_t d;
     ru_nor_decide(&in, &d);
     bi->nor_supported = d.supported;
-    bi->nor_mode = d.mode;
-    bi->nor_qpi_ok = false; /* only a real attempt (firmware) or a fake (host runner, box tests) sets it */
     bi->nor_check = RU_NOR_CHECK_SKIPPED;
     bi->nor_reason = d.reason;
 }

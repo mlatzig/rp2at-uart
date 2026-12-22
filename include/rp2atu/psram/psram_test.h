@@ -6,13 +6,13 @@
 #include <stdint.h>
 
 /* The PSRAM's memory test: patterns, address-line walk, exact failure description.
- * Pure core: the chip is reached through ru_psram_test_io_t byte-range callbacks (SPI or QPI backend of the port, or a
- * simulated memory in the unit tests).
+ * Pure core: the chip is reached through ru_psram_test_io_t byte-range callbacks (the SPI bus of the port, or a simulated
+ * memory in the unit tests).
  *
  * One block of RU_PSRAM_TEST_BLOCK bytes at the start of every 1 MB region (8 MB chip: 8 x 32 KB = 256 KB), four
  * passes; each pass first writes all blocks, then reads all back (so aliased address lines show up in pass 3):
  *   pass 0: 00h at even, FFh at odd addresses     pass 1: FFh at even, 00h at odd addresses
- *   pass 2: 0Fh at even, F0h at odd addresses (every nibble 0 -> F -> 0)
+ *   pass 2: 0Fh at even, F0h at odd addresses (the two halves of every byte differ)
  *   pass 3: ru_psram_pattern(addr, RU_PSRAM_TEST_SEED) (address-dependent; stays in place for ru_psram_test_check)
  * Between pass 2 and pass 3 the address walk (reported as pass RU_PSRAM_TEST_PASS_WALK = 4): one burst at 0 and one at
  * 1 << b for b = log2(io->burst) .. log2(io->size) - 1, all written, then all read, with ru_psram_pattern(addr,
@@ -56,9 +56,8 @@ bool ru_psram_test_run(const ru_psram_test_io_t *io, ru_psram_test_result_t *r);
  * ru_psram_test_run, to see whether something in between disturbed the PSRAM. */
 bool ru_psram_test_check(const ru_psram_test_io_t *io, uint32_t regions, ru_psram_test_result_t *r);
 /* "ok", "FAILED at 301234h (pass 0: want 00h, got 10h; data bit 4)", "FAILED at 000040h (pass 4: want .., got ..;
- * reads data of 000080h)" or "FAILED at 200040h (transfer refused)"; truncated to n. Suffix: the alias if found, else
- * "SIO<n> wrong in both nibbles" (the same bit of both nibbles differs = one SIO line), else for one wrong bit
- * "data bit <n>". */
+ * reads data of 000080h)" or "FAILED at 200040h (transfer refused)"; truncated to n. Suffix: the alias if found, else for one
+ * wrong bit "data bit <n>", else "shifted by one bit (sample point)" when got is want shifted by one bit on the wire. */
 void ru_psram_test_describe(const ru_psram_test_result_t *r, char *buf, size_t n);
 
 #endif

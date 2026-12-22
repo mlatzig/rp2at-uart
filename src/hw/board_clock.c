@@ -6,8 +6,7 @@
 #include "hardware/structs/ssi.h"
 #include "hardware/vreg.h"
 #include "pico/stdlib.h"
-#include "rp2atu/port/psram_port.h"
-#include "rp2atu/port/qspi_bus.h"
+#include "rp2atu/port/spi_bus.h"
 #include "rp2atu/psram/clock_plan.h"
 #include "rp2atu/port/ws2812.h"
 
@@ -59,10 +58,8 @@ bool board_clock_set(uint32_t khz)
     int cur = ru_clock_plan_point_index(board_clock_khz());
     bool going_up = cur < 0 || pt > cur;
 
-    /* park the shared QSPI bus: QPI path off (chip back in SPI mode), nobody drives the state machine */
-    if (ru_pp_qpi_active())
-        ru_pp_qpi_end();
-    ru_bus_take(RU_BUS_GPIO);
+    /* stop the shared SPI bus: no transaction across the change (the hooks load the new clock's timing) */
+    ru_bus_stop();
 
     enum vreg_voltage want = point_vreg[pt];
     if (going_up) {

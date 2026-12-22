@@ -3,9 +3,6 @@
 
 #include <string.h>
 
-#define MF_WINBOND 0xEFu
-#define MF_GIGADEVICE 0xC8u
-
 static bool is_blank(const uint8_t id[3])
 {
     return (id[0] == 0x00u && id[1] == 0x00u && id[2] == 0x00u) ||
@@ -15,7 +12,6 @@ static bool is_blank(const uint8_t id[3])
 void ru_nor_decide(const ru_nor_in_t *in, ru_nor_decision_t *out)
 {
     memset(out, 0, sizeof *out);
-    out->mode = RU_ND_MODE_SPI;
     out->check = RU_NOR_CHECK_SKIPPED;
     const uint8_t *id = in->jedec;
     if (is_blank(id) || id[0] == 0x00u || id[0] == 0xFFu) {
@@ -30,18 +26,6 @@ void ru_nor_decide(const ru_nor_in_t *in, ru_nor_decision_t *out)
     out->supported = true;
     out->reason = RU_NOR_REASON_OK;
 
-    const bool qe = (in->sr2 & RU_ND_SR2_QE) != 0u;
-    const bool writable_vendor = id[0] == MF_WINBOND || id[0] == MF_GIGADEVICE;
-    if (!qe && writable_vendor) {
-        if (in->qe_write_allowed)
-            out->set_qe = true;
-        else
-            out->qe_blocked = true;
-    }
-    if (qe || out->set_qe)
-        out->mode = RU_ND_MODE_QUAD;
-    out->try_qpi = out->mode == RU_ND_MODE_QUAD && ru_nd_id_lookup(id).qpi_capable;
-
     switch (in->read) {
     case RU_NOR_READ_NOT_RUN:
         break;
@@ -53,9 +37,6 @@ void ru_nor_decide(const ru_nor_in_t *in, ru_nor_decision_t *out)
         out->check = RU_NOR_CHECK_FAILED;
         out->supported = false;
         out->reason = RU_NOR_REASON_READ_CHECK;
-        out->set_qe = false;
-        out->try_qpi = false;
-        out->retry_safe = ru_qspi_after_test(in->speed, in->level, false).retry;
         break;
     }
 }

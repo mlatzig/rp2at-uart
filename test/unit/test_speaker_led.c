@@ -69,7 +69,7 @@ static void test_led_drive_and_speaker_priority(void)
     ru_led_dirty_add(1);                                 /* dirty (blue) over white */
     TEST_ASSERT_EQUAL_INT(RU_LED_DIRTY, ru_led_state());
     ru_led_dirty_add(-1);
-    ru_led_alert(RU_LED_ALERT_QSPI, 3000u);              /* white over orange */
+    ru_led_alert(RU_LED_ALERT_USB, 3000u);               /* white over orange */
     TEST_ASSERT_EQUAL_INT(RU_LED_SPEAKER, ru_led_state());
     ru_led_speaker(0);
     TEST_ASSERT_EQUAL_INT(RU_LED_ALERT, ru_led_state());

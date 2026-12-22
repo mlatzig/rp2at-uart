@@ -40,8 +40,8 @@
  *                       KEYS_AT_MAX, in any order; works headless too (deterministic key input for
  *                       ctests; meant for cycle mode: term_in's ESC timeout then runs on guest time).
  *
- *   --nor-id <hex6>     (U3) the fake board info's NOR JEDEC ID, six hex digits (default 000000 = no NOR): the box shows
- *                       what the NOR policy (rp2atu/nor_policy.h) makes of it - EF4018 "W25Q128 16 MB QPI", EF4019
+ *   --nor-id <hex6>     the fake board info's NOR JEDEC ID, six hex digits (default 000000 = no NOR): the box shows
+ *                       what the NOR policy (rp2atu/nor_policy.h) makes of it - EF4018 "W25Q128 16 MB", EF4019
  *                       "not supported" + note, 000000 "not found" (ctests host_nor_box_*).
  *
  *   --hdd <nor-file>    (U3 task 4) the hard disk C: in a simulated NOR (sim_nor.h) holding the raw NOR image of the
@@ -115,8 +115,8 @@
  * machine stands; "Saving C: ..." in the last screen row while dirty lines are written), then re-evaluate whether C:
  * is attached (an erase in the setup turns an incompatible store into an empty one) and reset the machine.
  *
- * The box "System Configuration" shows a fake board info: QSPI "Normal", no PSRAM clock, NOR as --nor-id (default "not
- * found"); A: "(file)".
+ * The box "System Configuration" shows a fake board info: no PSRAM info ("-"), NOR as --nor-id (default "not found");
+ * A: "(file)".
  *
  *   --report-boot       on the first byte the guest writes to port E9h print "[boot] <ms> ms guest" (guest time from
  *                       the reset, same clock as --max-seconds) - the boot time of a test floppy up to its first
@@ -1620,10 +1620,6 @@ int main(int argc, char **argv)
             nor_id[2] = h.nor_code;
         }
         ru_board_info_set_nor(&h.board, nor_id);
-        if (h.board.nor_supported && h.board.nor_mode == RU_ND_MODE_QUAD) { /* fake: the QPI attempt succeeded */
-            h.board.nor_qpi_ok = true;
-            h.board.nor_mode = RU_ND_MODE_QPI;
-        }
         if (h.hdd_path != NULL && h.board.nor_supported) { /* C: (U3 task 4) */
             hdd_nor_geom_t g;
             static uint8_t line_mem[HDD_CACHE_LINES_MAX * HDD_CACHE_LINE];

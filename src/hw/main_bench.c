@@ -136,7 +136,7 @@ int main(void)
     /* PSRAM check once after USB is up (<= 2 s wait above): ID + short memory test, red code 1 on failure */
     if (!bench_psram_start_check())
         ru_led_fatal(RU_LED_FATAL_PSRAM, to_ms_since_boot(get_absolute_time()));
-    /* NOR JEDEC ID once (read only); a PSRAM fatal code already running keeps the LED */
+    /* NOR like the firmware: ID + read check (read only); a PSRAM fatal code already running keeps the LED */
     if (!bench_nor_start_check() && ru_led_fatal_kind() == RU_LED_FATAL_NONE)
         ru_led_fatal(RU_LED_FATAL_NOR, to_ms_since_boot(get_absolute_time()));
 

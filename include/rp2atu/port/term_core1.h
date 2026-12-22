@@ -1,6 +1,6 @@
 /* term_core1.h - core 1 of rp2atu: the terminal (UART0 -> CH340C -> PuTTY) and the USB CDC console.
  *
- * Core rules: core 0 owns the machine, the card, the BIOS and the QSPI
+ * Core rules: core 0 owns the machine, the card, the BIOS and the SPI
  * bus; core 1 only READS the card (ru_cga_card_snapshot, tearing accepted - the next pass repairs it) and never writes
  * guest state. Everything else crosses the cores through the objects in term_core1_link_t:
  *   keys      core 1 -> core 0, set-1 scancodes from term_in; core 0 feeds machine_key only while

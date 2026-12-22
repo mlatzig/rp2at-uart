@@ -1,14 +1,14 @@
-# tCEM guard of the QPI transfer loops: in ru_pp_qpi_read / ru_pp_qpi_write the code between
-# `cpsid i` (interrupts off, CS goes low) and `msr PRIMASK` (interrupts back on) must not call anything (`bl`/`blx`):
-# a call into flash per byte held CS low for 18 us at -Og (tCEM 8 us). The same for the NOR read transaction
-# ru_ns_pio_read (interrupt-off budget 16 us). Usage:
-#   cmake -DOBJDUMP=<arm-none-eabi-objdump> -DELF=<bench.elf> [-DFUNCS=<fn,fn,...>] -P qpi_guard.cmake
-# FUNCS (comma-separated) overrides the checked functions (rp2at-uart U1: the machine firmware has no NOR read).
+# Guard of the SPI bus transaction (src/hw/spi_bus.c ru_bus_xfer, used by every PSRAM and NOR transfer): the code
+# between `cpsid i` (interrupts off, CS goes low) and `msr PRIMASK` (interrupts back on) must not call anything
+# (`bl`/`blx`) - a call into flash per byte would hold CS low far beyond the PSRAM's tCEM (8 us) and the NOR budgets
+# (16 us per read, 48 us per page program). Usage:
+#   cmake -DOBJDUMP=<arm-none-eabi-objdump> -DELF=<firmware.elf> [-DFUNCS=<fn,fn,...>] -P spi_guard.cmake
+# FUNCS (comma-separated) overrides the checked functions (default ru_bus_xfer).
 cmake_policy(VERSION 3.25)   # script mode (-P) starts with old policies otherwise (CMake 3.x)
 
 execute_process(COMMAND ${OBJDUMP} -d --no-show-raw-insn ${ELF} OUTPUT_VARIABLE dis RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "qpi_guard: objdump failed (${rc})")
+    message(FATAL_ERROR "spi_guard: objdump failed (${rc})")
 endif()
 # square brackets and semicolons would break the list split (a lone "]" in data shown as text merged the rest of the
 # disassembly into one element): neutralise them first
@@ -19,7 +19,7 @@ string(REPLACE "\n" ";" lines "${dis}")
 if(DEFINED FUNCS)
     string(REPLACE "," ";" guard_funcs "${FUNCS}")
 else()
-    set(guard_funcs ru_pp_qpi_read ru_pp_qpi_write ru_ns_pio_read)
+    set(guard_funcs ru_bus_xfer)
 endif()
 foreach(fn IN LISTS guard_funcs)
     set(in_fn FALSE)
@@ -39,15 +39,15 @@ foreach(fn IN LISTS guard_funcs)
                 set(irq_off FALSE)
             elseif(irq_off AND l MATCHES "\tblx?\t")
                 math(EXPR calls "${calls} + 1")
-                message(STATUS "qpi_guard: call with interrupts off in ${fn}: ${l}")
+                message(STATUS "spi_guard: call with interrupts off in ${fn}: ${l}")
             endif()
         endif()
     endforeach()
     if(NOT in_fn OR NOT seen_off)
-        message(FATAL_ERROR "qpi_guard: ${fn} or its interrupt-off window not found in ${ELF}")
+        message(FATAL_ERROR "spi_guard: ${fn} or its interrupt-off window not found in ${ELF}")
     endif()
     if(calls GREATER 0)
-        message(FATAL_ERROR "qpi_guard: ${fn} calls ${calls} function(s) with interrupts off (CS low, tCEM)")
+        message(FATAL_ERROR "spi_guard: ${fn} calls ${calls} function(s) with interrupts off (CS low)")
     endif()
 endforeach()
-message(STATUS "qpi_guard: ${guard_funcs} without calls in the interrupt-off window")
+message(STATUS "spi_guard: ${guard_funcs} without calls in the interrupt-off window")

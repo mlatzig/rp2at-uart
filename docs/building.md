@@ -71,16 +71,16 @@ If you forgot step 1, CMake prints a warning and the `rp2atu` target stops with 
 `cmake --build build --target bench`.
 
 If you have picotool, `cmake --build build --target flash_usb_rp2atu` builds the firmware and loads it into a Zero that
-runs an RP2AT-UART firmware (no BOOT button needed).
+runs an RP2AT-UART firmware (no BOOT button needed). After an update from version 1.0 this way, unplug the board once
+afterwards - every USB cable that powers it (see [troubleshooting.md](troubleshooting.md#after-an-update-from-10)).
 
 ## Build options
 
-Set them with `-D` when you configure, for example `cmake --preset default -DRP2ATU_QSPI_SPEED=safe`. After a change,
+Set them with `-D` when you configure, for example `cmake --preset default -DRP2ATU_EMU_SYS_KHZ=200000`. After a change,
 build again.
 
 | Option | Values | Meaning |
 |---|---|---|
-| `RP2ATU_QSPI_SPEED` | `auto` (default), `normal`, `safe` | Speed of the PSRAM and NOR bus. `auto` starts at normal speed and falls back to safe (about half the speed) if the PSRAM check fails. `safe` can help on long breadboard wires. |
 | `RP2ATU_EMU_SYS_KHZ` | `252000` (default), `200000` | System clock of the Zero in kHz. 200 MHz was not measured on the board. |
 | `RP2ATU_FLOPPY` | path of an image | Another floppy image as drive A: (720 KB; a larger image does not fit next to drive B: and the build stops). Empty = the boot floppy from step 1. |
 | `RP2ATU_PYTHON` | `py`, `python3`, ... | The Python command the build uses. |

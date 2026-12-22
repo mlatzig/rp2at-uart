@@ -26,7 +26,8 @@ it yourself ([building.md](building.md)).
 
 1. Unplug the Zero's USB-C cable.
 2. Hold down the **BOOT** button on the Zero and plug the cable in. Then let go of the button.
-   (Or, with the cable plugged in: hold BOOT, press and release RESET, then release BOOT.)
+   Unplug every other USB cable that powers the board first, so that this is a real power cycle (this matters for an
+   update from 1.0). Pressing RESET while holding BOOT also works, but it does not cut the power.
 3. A new drive called **RPI-RP2** appears on your computer.
 4. Copy the `.uf2` file onto this drive. The Zero restarts by itself with the new firmware.
 
@@ -34,7 +35,8 @@ Your BIOS settings and the files on drive B: stay as they are when you load a ne
 chip and is not touched either.
 
 With picotool you can do the same in one command while an RP2AT-UART firmware runs:
-`picotool load -x -f rp2at-uart-<version>.uf2`.
+`picotool load -x -f rp2at-uart-<version>.uf2`. After an update from version 1.0 this way (or with BOOT + RESET), unplug the board once
+afterwards - every USB cable that powers it (see [troubleshooting.md](troubleshooting.md#after-an-update-from-10)).
 
 ## The start
 
@@ -52,15 +54,11 @@ When the Zero starts, the terminal shows:
 | Floppy B: | `720 KB (flash)` | Your own floppy (see [drive B:](#drive-b-your-own-floppy)) |
 | Hard Disk C: | `15.75 MB`, `15.75 MB (empty)`, `none (no NOR)`, `Off`, `not supported` | See [drive C:](#setting-up-drive-c) |
 | Boot Order | `C:, A:` / `C:, A: (no C:)` | From the BIOS setup; "(no C:)" = there is no drive C:, so it starts from A: |
-| QSPI Speed | `Normal`, `Safe (auto)` | See [hardware.md](hardware.md#short-wires-and-the-safe-speed) |
-| PSRAM Clock | `31.50 MHz` | |
-| NOR Flash | `W25Q128 16 MB QPI`, `not found` | The flash chip for C: |
+| PSRAM | `8 MB SPI 50.40 MHz` | The memory chip and the clock of the memory bus |
+| NOR Flash | `W25Q128 16 MB`, `not found` | The flash chip for C: |
 | RTC | `DS3231`, `DS3231 invalid`, `None` | The clock module (see [date and time](#date-and-time)) |
 
 3. `Booting from C:` or `Booting from A:`, then DOS.
-
-On the first start with a new NOR flash chip the box also shows the note `NOR: QE bit set (one-time)`. This is
-normal: the firmware switched on the chip's quad mode once.
 
 ![The box "System Configuration" during the start](images/post.png)
 
@@ -196,7 +194,7 @@ Notes:
 - **Esc** on the setup page ends the hand-over, too. If Windows has not ejected the drive, the setup page asks "The
   PC has not ejected B:. Disconnect anyway? (Y/N)".
 - Every hand-over ends with a restart of the emulated PC.
-- Writing to C: over old data is slow (about 20 KB/s); writing into free space is much faster. To copy a whole new C:
+- Writing to C: over old data is slow (about 10-20 KB/s); writing into free space is much faster. To copy a whole new C:
   image, first [erase C:](#erasing-drive-c).
 
 ## Date and time
@@ -223,7 +221,6 @@ The RGB LED on the Zero shows what the emulated PC is doing:
 | blue flash | a drive is read or written |
 | **blue, steady** | data for C: or B: is not saved yet - **do not unplug or load a firmware now** |
 | white flash | a PC speaker tone (with the setting Speaker LED = On) |
-| orange, 3 blinks, pause, again | the PSRAM and NOR bus runs at the safe speed (see [hardware.md](hardware.md#short-wires-and-the-safe-speed)) |
 | red, 1 blink, pause, again | the PSRAM does not work |
 | red, 4 blinks, pause, again | another start-up error |
 
